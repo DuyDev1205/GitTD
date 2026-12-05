@@ -32,7 +32,7 @@ jobs:
           npm run build
       - name: Package Web Zip
         run: |
-          VERSION="${GITHUB_REF_NAME:-v0.1.1}"
+          VERSION="${GITHUB_REF_NAME:-v0.2.0}"
           mkdir -p dist/releases
           (cd web/dist && zip -r "../../dist/releases/gittd-web-${VERSION}.zip" .)
       - uses: actions/upload-artifact@v4
@@ -89,7 +89,7 @@ jobs:
       - name: Build Standalone Portable EXE
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.1.1" }
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.2.0" }
           cargo build --release -p gittd-server
           New-Item -ItemType Directory -Force -Path dist/releases | Out-Null
           Copy-Item -Force target/release/gittd-server.exe "dist/releases/Git-TD-$version-windows-x64.exe"
@@ -101,7 +101,7 @@ jobs:
       - name: Collect NSIS Installer
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.1.1" }
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.2.0" }
           $nsis = Get-ChildItem -Path @("src-tauri/target", "target") -Recurse -Filter "*.exe" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match 'bundle[\\/]nsis[\\/]' } |
             Select-Object -First 1
@@ -140,7 +140,7 @@ jobs:
           args: --target universal-apple-darwin --bundles dmg --config '{"build":{"beforeBuildCommand":""}}'
       - name: Collect Universal DMG
         run: |
-          VERSION="${GITHUB_REF_NAME:-v0.1.1}"
+          VERSION="${GITHUB_REF_NAME:-v0.2.0}"
           mkdir -p dist/releases
           DMG_FILE="$(find src-tauri/target target -path '*/bundle/dmg/*.dmg' 2>/dev/null | head -n 1 || true)"
           if [[ -z "$DMG_FILE" || ! -f "$DMG_FILE" ]]; then

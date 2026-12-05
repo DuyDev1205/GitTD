@@ -15,9 +15,9 @@ pub use diff::{
 };
 pub use error::{GitError, Result};
 pub use git::{
-    ensure_within_repo, run_git_in_repo, run_git_raw, validate_arg_safe, validate_path_arg,
-    validate_ref_name, validate_ref_or_rev, validate_remote_url, validate_repo_dir,
-    validate_text_no_nul, GitOutput,
+    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_raw, validate_arg_safe,
+    validate_path_arg, validate_ref_name, validate_ref_or_rev, validate_remote_url,
+    validate_repo_dir, validate_text_no_nul, GitOutput,
 };
 pub use layout::{compute_layout, EdgeType, GraphEdge, GraphLayoutResult, LayoutInput, NodeLayout};
 pub use ops::{
@@ -28,10 +28,11 @@ pub use ops::{
     UndoManager, UndoRedoResult,
 };
 pub use repo::{
-    browse_directory, detect_repo_state, get_blame, get_commit_detail, get_commit_diffs, get_diff,
-    get_graph, get_reflog, get_refs, get_status, git_version, init_repo, open_repo, clone_repo,
-    parse_blame_porcelain, parse_porcelain_v2_z, BlameLine, BlameResponse, BranchInfo,
-    BrowseResponse, CommitDetail, CommitFileChange, CommitNode, DirEntry, GpgStatus, GraphRef,
-    GraphResponse, RefType, ReflogEntry, RefsResponse, RemoteBranchInfo, RemoteInfo, RepoInfo,
-    RepoState, StashInfo, StatusEntry, StatusResponse, SubmoduleInfo, TagInfo, WorktreeInfo,
+    browse_directory, clone_repo, detect_repo_state, get_blame, get_commit_detail,
+    get_commit_diffs, get_diff, get_graph, get_reflog, get_refs, get_status, git_version,
+    init_repo, open_repo, parse_blame_porcelain, parse_porcelain_v2_z, BlameLine, BlameResponse,
+    BranchInfo, BrowseResponse, CommitDetail, CommitFileChange, CommitNode, DirEntry, GpgStatus,
+    GraphRef, GraphResponse, QuickPath, RefType, ReflogEntry, RefsResponse, RemoteBranchInfo,
+    RemoteInfo, RepoInfo, RepoState, StashInfo, StatusEntry, StatusResponse, SubmoduleInfo,
+    TagInfo, WorktreeInfo,
 };

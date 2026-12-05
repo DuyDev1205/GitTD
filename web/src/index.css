@@ -3,17 +3,20 @@
 @layer base {
   :root,
   [data-theme="kraken-dark"] {
-    --bg-canvas: #14171f;
-    --bg-panel: #1b202b;
-    --bg-card: #232938;
-    --bg-hover: #2a3245;
+    --bg-tabbar: #181b22;
+    --bg-toolbar: #242834;
+    --bg-canvas: #161920;
+    --bg-panel: #1e222b;
+    --bg-card: #262b37;
+    --bg-hover: #2d3444;
     --bg-active: #2e384e;
-    --bg-input: #12151c;
-    --border-subtle: #2a3142;
-    --border-strong: #39435a;
+    --bg-selected: #1c3d52;
+    --bg-input: #14171e;
+    --border-subtle: #2c3240;
+    --border-strong: #3d4559;
     --text-primary: #eef2ff;
-    --text-secondary: #a8b3cf;
-    --text-muted: #6c7894;
+    --text-secondary: #b0bad4;
+    --text-muted: #76829e;
     --accent-emerald: #10b981;
     --accent-cyan: #06b6d4;
     --accent-violet: #8b5cf6;
@@ -27,17 +30,20 @@
   }
 
   [data-theme="midnight-oled"] {
-    --bg-canvas: #05070a;
-    --bg-panel: #0b0e14;
-    --bg-card: #121722;
-    --bg-hover: #19202e;
-    --bg-active: #1f283b;
-    --bg-input: #030406;
-    --border-subtle: #1d2433;
-    --border-strong: #2d384f;
+    --bg-tabbar: #07090d;
+    --bg-toolbar: #0f131b;
+    --bg-canvas: #040609;
+    --bg-panel: #0c1017;
+    --bg-card: #141a25;
+    --bg-hover: #1b2333;
+    --bg-active: #212b3f;
+    --bg-selected: #13324a;
+    --bg-input: #07090e;
+    --border-subtle: #232c3e;
+    --border-strong: #36445f;
     --text-primary: #f8fafc;
-    --text-secondary: #9aa7c2;
-    --text-muted: #5d6982;
+    --text-secondary: #a4b1cb;
+    --text-muted: #6c7994;
     --accent-emerald: #10b981;
     --accent-cyan: #06b6d4;
     --accent-violet: #8b5cf6;
@@ -51,14 +57,17 @@
   }
 
   [data-theme="crisp-light"] {
+    --bg-tabbar: #e6ebf2;
+    --bg-toolbar: #f7f9fc;
     --bg-canvas: #f3f5f9;
     --bg-panel: #ffffff;
     --bg-card: #f8fafc;
-    --bg-hover: #eef2f7;
+    --bg-hover: #eaeff6;
     --bg-active: #e2e8f0;
+    --bg-selected: #dbeafe;
     --bg-input: #ffffff;
-    --border-subtle: #dce3ee;
-    --border-strong: #c3cede;
+    --border-subtle: #d4dce8;
+    --border-strong: #b8c4d6;
     --text-primary: #0f172a;
     --text-secondary: #475569;
     --text-muted: #64748b;
@@ -114,6 +123,12 @@
   background: var(--text-muted);
 }
 
+.bg-tabbar {
+  background-color: var(--bg-tabbar);
+}
+.bg-toolbar {
+  background-color: var(--bg-toolbar);
+}
 .bg-canvas {
   background-color: var(--bg-canvas);
 }
@@ -128,6 +143,9 @@
 }
 .bg-active {
   background-color: var(--bg-active);
+}
+.bg-selected {
+  background-color: var(--bg-selected);
 }
 .bg-input {
   background-color: var(--bg-input);

@@ -1,7 +1,7 @@
 use crate::error::{GitError, Result};
 use crate::git::{
-    ensure_within_repo, run_git_in_repo, run_git_raw, validate_ref_name, validate_ref_or_rev,
-    validate_remote_url, validate_repo_dir, validate_text_no_nul,
+    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_raw, validate_ref_name,
+    validate_ref_or_rev, validate_remote_url, validate_repo_dir, validate_text_no_nul,
 };
 use crate::repo::read_head_info;
 use serde::{Deserialize, Serialize};
@@ -120,10 +120,12 @@ impl UndoManager {
     }
 
     pub async fn status(&self, repo: &Path) -> (bool, bool) {
-        let key = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+        let canon = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+        let key = PathBuf::from(clean_display_path(&canon));
         let guard = self.repos.lock().await;
         guard
             .get(&key)
+            .or_else(|| guard.get(&canon))
             .map(|s| (!s.undo_stack.is_empty(), !s.redo_stack.is_empty()))
             .unwrap_or((false, false))
     }

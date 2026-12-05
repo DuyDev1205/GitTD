@@ -68,7 +68,7 @@ interface DemoUndoSnapshot {
 }
 
 class DemoBackendState {
-  activePath = DEMO_REPO_PATH;
+  activePath: string | null = DEMO_REPO_PATH;
   recentRepos: RepoSummary[] = [
     {
       path: DEMO_REPO_PATH,
@@ -657,7 +657,7 @@ class DemoBackendState {
   health(): HealthResponse {
     return {
       status: 'ok',
-      version: '0.1.0-web',
+      version: typeof __APP_VERSION__ !== 'undefined' ? `${__APP_VERSION__}-web` : '0.2.0-web',
       mode: 'web-demo',
       git_version: 'git 2.47.1 (Browser Virtual DAG)',
       os: navigator.platform || 'Browser',
@@ -675,7 +675,14 @@ class DemoBackendState {
   browse(path?: string): BrowseResponse {
     return {
       current: path || 'demo://DuyDev1205',
-      parent: 'demo://',
+      parent: path && path !== 'demo://' ? 'demo://' : null,
+      is_current_git_repo: path === DEMO_REPO_PATH,
+      drives: ['demo://', 'C:\\', 'D:\\'],
+      quick_paths: [
+        { name: 'GitTD Demo', path: DEMO_REPO_PATH },
+        { name: 'Hotfix Worktree', path: 'demo://DuyDev1205/GitTD-hotfix' },
+        { name: 'Projects', path: 'demo://DuyDev1205' },
+      ],
       entries: [
         { name: 'GitTD', path: DEMO_REPO_PATH, is_dir: true, is_git_repo: true },
         { name: 'GitTD-hotfix', path: 'demo://DuyDev1205/GitTD-hotfix', is_dir: true, is_git_repo: true },
@@ -689,11 +696,19 @@ class DemoBackendState {
     if (!this.recentRepos.some((r) => r.path === path)) {
       this.recentRepos.unshift({
         path,
-        name: path.split('/').pop() || path,
+        name: path.split(/[\\/]/).filter(Boolean).pop() || path,
         branch: this.headBranch ?? 'main',
         last_opened: new Date().toISOString(),
         is_demo: true,
       });
+    }
+    return this.repos();
+  }
+
+  closeRepo(path: string): ReposResponse {
+    this.recentRepos = this.recentRepos.filter((r) => r.path !== path);
+    if (this.activePath === path) {
+      this.activePath = this.recentRepos[0]?.path ?? null;
     }
     return this.repos();
   }

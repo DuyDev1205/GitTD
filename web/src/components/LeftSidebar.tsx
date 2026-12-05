@@ -10,11 +10,14 @@ import {
   GitBranch,
   GitPullRequest,
   Globe,
+  Plug,
   Plus,
+  Search,
   Tag,
   Trash2,
+  X,
 } from 'lucide-react';
-import type { PullRequest, RefsResponse, RemoteInfo } from '../types/api';
+import type { ProviderAccount, PullRequest, RefsResponse, RemoteInfo } from '../types/api';
 import { buildBranchTree, type BranchTreeNode } from '../utils/format';
 import { ProviderGlyph } from './Logo';
 
@@ -22,6 +25,7 @@ interface LeftSidebarProps {
   width: number;
   refs: RefsResponse | null;
   pullRequests: PullRequest[];
+  accounts: ProviderAccount[];
   headBranch: string | null;
   branchFilter: string | null;
   onSelectBranchFilter: (branch: string | null) => void;
@@ -39,6 +43,7 @@ export function LeftSidebar({
   width,
   refs,
   pullRequests,
+  accounts,
   headBranch,
   branchFilter,
   onSelectBranchFilter,
@@ -51,6 +56,7 @@ export function LeftSidebar({
   onOpenCreatePr,
   onOpenIntegrations,
 }: LeftSidebarProps) {
+  const [refSearch, setRefSearch] = useState('');
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     local: true,
     remote: true,
@@ -73,10 +79,14 @@ export function LeftSidebar({
   const toggleFolder = (path: string) =>
     setExpandedFolders((prev) => ({ ...prev, [path]: !prev[path] }));
 
-  const localTree = useMemo(
-    () => buildBranchTree(refs?.local_branches ?? []),
-    [refs?.local_branches],
+  const q = refSearch.trim().toLowerCase();
+
+  const filteredLocalBranches = useMemo(
+    () => (refs?.local_branches ?? []).filter((b) => !q || b.name.toLowerCase().includes(q)),
+    [refs?.local_branches, q],
   );
+
+  const localTree = useMemo(() => buildBranchTree(filteredLocalBranches), [filteredLocalBranches]);
 
   const groupedRemotes = useMemo(() => {
     const map = new Map<string, { remote?: RemoteInfo; branches: RefsResponse['remote_branches'] }>();
@@ -84,6 +94,7 @@ export function LeftSidebar({
       map.set(r.name, { remote: r, branches: [] });
     }
     for (const br of refs?.remote_branches ?? []) {
+      if (q && !br.name.toLowerCase().includes(q)) continue;
       const remoteName = br.remote || br.name.split('/')[0] || 'origin';
       if (!map.has(remoteName)) {
         map.set(remoteName, { branches: [] });
@@ -91,24 +102,71 @@ export function LeftSidebar({
       map.get(remoteName)!.branches.push(br);
     }
     return Array.from(map.entries());
-  }, [refs?.remotes, refs?.remote_branches]);
+  }, [refs?.remotes, refs?.remote_branches, q]);
+
+  const filteredPulls = useMemo(
+    () =>
+      pullRequests.filter(
+        (pr) =>
+          !q ||
+          pr.title.toLowerCase().includes(q) ||
+          String(pr.number).includes(q) ||
+          pr.source_branch.toLowerCase().includes(q),
+      ),
+    [pullRequests, q],
+  );
+
+  const filteredTags = useMemo(
+    () => (refs?.tags ?? []).filter((t) => !q || t.name.toLowerCase().includes(q)),
+    [refs?.tags, q],
+  );
+
+  const filteredStashes = useMemo(
+    () =>
+      (refs?.stashes ?? []).filter(
+        (s) => !q || s.message.toLowerCase().includes(q) || s.ref_name.toLowerCase().includes(q),
+      ),
+    [refs?.stashes, q],
+  );
 
   return (
     <aside
       style={{ width }}
       className="bg-panel border-r border-subtle flex flex-col shrink-0 select-none overflow-hidden"
     >
-      {/* Header Filter Reset */}
-      <div className="h-9 px-3 border-b border-subtle flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-muted shrink-0">
-        <span>Repository Refs</span>
+      {/* Filter Input */}
+      <div className="p-2 border-b border-subtle space-y-1.5 shrink-0">
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={refSearch}
+            onChange={(e) => setRefSearch(e.target.value)}
+            placeholder="Filter branches, tags, PRs..."
+            className="w-full pl-8 pr-6 py-1 rounded-md bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-xs text-primary placeholder:text-muted"
+          />
+          {refSearch && (
+            <button
+              type="button"
+              onClick={() => setRefSearch('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-primary cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
         {branchFilter && (
-          <button
-            type="button"
-            onClick={() => onSelectBranchFilter(null)}
-            className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 cursor-pointer normal-case"
-          >
-            Clear filter
-          </button>
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[10px] text-cyan-300 font-mono truncate">Filter: {branchFilter}</span>
+            <button
+              type="button"
+              onClick={() => onSelectBranchFilter(null)}
+              className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
         )}
       </div>
 
@@ -116,7 +174,7 @@ export function LeftSidebar({
         {/* LOCAL BRANCHES */}
         <SectionHeader
           title="Local"
-          count={refs?.local_branches.length ?? 0}
+          count={filteredLocalBranches.length}
           open={openSections.local}
           onToggle={() => toggleSection('local')}
           icon={<GitBranch className="w-3.5 h-3.5 text-emerald-400" />}
@@ -182,7 +240,7 @@ export function LeftSidebar({
         {/* PULL / MERGE REQUESTS */}
         <SectionHeader
           title="Pull / Merge Requests"
-          count={pullRequests.length}
+          count={filteredPulls.length}
           open={openSections.pulls}
           onToggle={() => toggleSection('pulls')}
           icon={<GitPullRequest className="w-3.5 h-3.5 text-violet-400" />}
@@ -202,7 +260,7 @@ export function LeftSidebar({
         />
         {openSections.pulls && (
           <div className="px-2 pb-1 space-y-1">
-            {pullRequests.length === 0 ? (
+            {filteredPulls.length === 0 ? (
               <button
                 type="button"
                 onClick={onOpenIntegrations}
@@ -211,7 +269,7 @@ export function LeftSidebar({
                 Connect GitHub/GitLab to load PRs...
               </button>
             ) : (
-              pullRequests.map((pr) => (
+              filteredPulls.map((pr) => (
                 <div
                   key={pr.id}
                   onClick={onOpenIntegrations}
@@ -234,14 +292,14 @@ export function LeftSidebar({
         {/* TAGS */}
         <SectionHeader
           title="Tags"
-          count={refs?.tags.length ?? 0}
+          count={filteredTags.length}
           open={openSections.tags}
           onToggle={() => toggleSection('tags')}
           icon={<Tag className="w-3.5 h-3.5 text-amber-400" />}
         />
         {openSections.tags && (
           <div className="px-2 pb-1 space-y-0.5">
-            {(refs?.tags ?? []).map((t) => (
+            {filteredTags.map((t) => (
               <div
                 key={t.name}
                 className="group flex items-center justify-between px-2 py-1 rounded text-xs text-secondary hover:bg-hover hover:text-primary"
@@ -266,14 +324,14 @@ export function LeftSidebar({
         {/* STASHES */}
         <SectionHeader
           title="Stashes"
-          count={refs?.stashes.length ?? 0}
+          count={filteredStashes.length}
           open={openSections.stashes}
           onToggle={() => toggleSection('stashes')}
           icon={<Archive className="w-3.5 h-3.5 text-amber-300" />}
         />
         {openSections.stashes && (
           <div className="px-2 pb-1 space-y-1">
-            {(refs?.stashes ?? []).map((st) => (
+            {filteredStashes.map((st) => (
               <div
                 key={st.ref_name}
                 className="group px-2 py-1 rounded hover:bg-hover transition border border-transparent hover:border-subtle"
@@ -353,6 +411,25 @@ export function LeftSidebar({
           </div>
         )}
       </div>
+
+      {/* Bottom Quick Integration Bar */}
+      <button
+        type="button"
+        onClick={onOpenIntegrations}
+        className="h-9 px-3 border-t border-subtle bg-card/60 hover:bg-hover flex items-center justify-between gap-2 text-xs text-secondary hover:text-primary transition shrink-0 cursor-pointer"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <Plug className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <span className="truncate font-medium">
+            {accounts.length > 0 ? 'Integrations Connected' : 'Select an integration'}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {accounts.slice(0, 3).map((acc) => (
+            <ProviderGlyph key={acc.id} kind={acc.kind} className="w-3.5 h-3.5" />
+          ))}
+        </div>
+      </button>
     </aside>
   );
 }

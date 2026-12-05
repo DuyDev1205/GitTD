@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
 $DistDir = Join-Path $Root "dist\releases"
-$Version = if ($env:GITTD_VERSION) { $env:GITTD_VERSION } else { "v0.1.1" }
+$Version = if ($env:GITTD_VERSION) { $env:GITTD_VERSION } else { "v0.2.0" }
 
 & (Join-Path $PSScriptRoot "build-web.ps1")
 

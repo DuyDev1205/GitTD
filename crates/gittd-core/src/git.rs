@@ -119,6 +119,25 @@ pub fn validate_remote_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Strips Windows verbatim (`\\?\` and `\\?\UNC\`) prefixes for clean user-facing paths.
+pub fn clean_display_path(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+        s.into_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
 /// Validates that `repo` exists, is a directory, and is a valid Git repository.
 pub async fn validate_repo_dir(repo: &Path) -> Result<PathBuf> {
     let repo_str = repo.to_string_lossy();
@@ -134,7 +153,15 @@ pub async fn validate_repo_dir(repo: &Path) -> Result<PathBuf> {
     // Fast path check + authoritative rev-parse check
     let out = run_git_raw(Some(repo), &["rev-parse", "--git-dir"], None, None).await;
     match out {
-        Ok(_) => Ok(std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf())),
+        Ok(_) => {
+            let canon = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+            let cleaned = PathBuf::from(clean_display_path(&canon));
+            if cleaned.is_dir() {
+                Ok(cleaned)
+            } else {
+                Ok(canon)
+            }
+        }
         Err(_) => Err(GitError::NotARepo(repo.to_path_buf())),
     }
 }

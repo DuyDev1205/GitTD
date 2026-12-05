@@ -435,3 +435,114 @@ async fn push_rejected_behind_and_pull_then_push_with_bare_remote() {
     assert_eq!(pull_res["fast_forwarded"], true);
     assert_eq!(pull_res["updated"], true);
 }
+
+#[tokio::test]
+async fn browse_drives_close_repo_and_updater_guards() {
+    let (app, token, tmp) = setup_test_app().await;
+    let repo_dir = tmp.path().join("browse-repo");
+    let repo_str = gittd_core::clean_display_path(&repo_dir);
+
+    // 1. Health version check
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .header(header::HOST, "127.0.0.1:3141")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let health = read_json(resp).await;
+    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
+
+    // 2. Init & open repo, then verify browse returns clean non-UNC paths, drives, and is_current_git_repo
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/init")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "path": repo_str, "default_branch": "main" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let repos_after_init = read_json(resp).await;
+    let opened_path = repos_after_init["active_path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!opened_path.starts_with(r"\\?\"));
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/browse")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "path": opened_path }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let browse = read_json(resp).await;
+    assert!(!browse["current"].as_str().unwrap().starts_with(r"\\?\"));
+    assert_eq!(browse["is_current_git_repo"], true);
+    assert!(!browse["drives"].as_array().unwrap().is_empty());
+
+    // 3. Close repo tab cleanly
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/close")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "path": opened_path }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let repos_after_close = read_json(resp).await;
+    assert!(repos_after_close["recent"].as_array().unwrap().is_empty());
+    assert!(repos_after_close["active_path"].is_null());
+
+    // 4. Update apply strictly rejects untrusted URLs
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/update/apply")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "asset_url": "https://evil.example/Git-TD-v0.2.0-windows-x64.exe",
+                        "asset_name": "Git-TD-v0.2.0-windows-x64.exe"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}

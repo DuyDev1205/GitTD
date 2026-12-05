@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUp,
+  ChevronRight,
   Command,
   Download,
   Folder,
   FolderGit2,
+  FolderOpen,
   FolderPlus,
+  HardDrive,
   History,
   Search,
   X,
@@ -13,41 +16,87 @@ import {
 import { api } from '../api/client';
 import type { BrowseResponse, ProviderAccount, ReflogEntry } from '../types/api';
 
+function splitBreadcrumbs(fullPath: string): Array<{ label: string; path: string }> {
+  if (!fullPath) return [];
+  if (fullPath.startsWith('demo://')) {
+    const rest = fullPath.slice('demo://'.length).split('/').filter(Boolean);
+    const crumbs = [{ label: 'demo://', path: 'demo://' }];
+    let acc = 'demo://';
+    for (const part of rest) {
+      acc = acc.endsWith('/') ? `${acc}${part}` : `${acc}/${part}`;
+      crumbs.push({ label: part, path: acc });
+    }
+    return crumbs;
+  }
+
+  const winDrive = fullPath.match(/^([A-Za-z]:)(?:[\\/](.*))?$/);
+  if (winDrive) {
+    const driveRoot = `${winDrive[1]}\\`;
+    const crumbs = [{ label: driveRoot, path: driveRoot }];
+    const parts = (winDrive[2] ?? '').split(/[\\/]/).filter(Boolean);
+    let acc = driveRoot;
+    for (const p of parts) {
+      acc = acc.endsWith('\\') ? `${acc}${p}` : `${acc}\\${p}`;
+      crumbs.push({ label: p, path: acc });
+    }
+    return crumbs;
+  }
+
+  const parts = fullPath.split('/').filter(Boolean);
+  const crumbs = [{ label: '/', path: '/' }];
+  let acc = '';
+  for (const p of parts) {
+    acc = `${acc}/${p}`;
+    crumbs.push({ label: p, path: acc });
+  }
+  return crumbs;
+}
+
 export function RepoManagerModal({
   accounts,
   initialClone,
+  initialTab,
+  initialPath,
   onClose,
   onRepoOpened,
 }: {
   accounts: ProviderAccount[];
   initialClone?: { url: string; accountId?: string; name?: string } | null;
+  initialTab?: 'open' | 'init' | 'clone';
+  initialPath?: string;
   onClose: () => void;
   onRepoOpened: () => Promise<void>;
 }) {
-  const [tab, setTab] = useState<'open' | 'init' | 'clone'>(initialClone ? 'clone' : 'open');
+  const [tab, setTab] = useState<'open' | 'init' | 'clone'>(
+    initialTab ?? (initialClone ? 'clone' : 'open'),
+  );
   const [browseData, setBrowseData] = useState<BrowseResponse | null>(null);
-  const [openPath, setOpenPath] = useState('');
+  const [openPath, setOpenPath] = useState(initialPath ?? '');
+  const [folderFilter, setFolderFilter] = useState('');
   const [initPath, setInitPath] = useState('');
   const [initBranch, setInitBranch] = useState('main');
   const [cloneUrl, setCloneUrl] = useState(initialClone?.url ?? '');
-  const [cloneDest, setCloneDest] = useState(initialClone?.name ? `C:/Projects/${initialClone.name}` : '');
+  const [cloneDest, setCloneDest] = useState(initialClone?.name ? `D:\\GitLab\\${initialClone.name}` : '');
   const [cloneAccount, setCloneAccount] = useState(initialClone?.accountId ?? '');
   const [cloneDepth, setCloneDepth] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadDir = async (dir?: string) => {
+    setError(null);
     try {
       const res = await api.browseFs(dir);
       setBrowseData(res);
       setOpenPath(res.current);
-    } catch {
-      // ignore
+      setFolderFilter('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to browse directory');
     }
   };
 
   useEffect(() => {
-    loadDir();
+    loadDir(initialPath);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const submitOpen = async (targetPath: string) => {
@@ -64,9 +113,39 @@ export function RepoManagerModal({
     }
   };
 
+  const handleNativePick = async (target: 'open' | 'init' | 'clone') => {
+    setError(null);
+    try {
+      const hint = target === 'open' ? openPath : target === 'init' ? initPath : cloneDest;
+      const picked = await api.pickFolder(hint || undefined);
+      if (picked.cancelled || !picked.path) return;
+      if (target === 'open') {
+        setOpenPath(picked.path);
+        await loadDir(picked.path);
+      } else if (target === 'init') {
+        setInitPath(picked.path);
+      } else {
+        setCloneDest(picked.path);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Native folder picker failed');
+    }
+  };
+
+  const breadcrumbs = useMemo(
+    () => splitBreadcrumbs(browseData?.current ?? openPath),
+    [browseData?.current, openPath],
+  );
+
+  const filteredEntries = useMemo(() => {
+    const entries = browseData?.entries ?? [];
+    const q = folderFilter.trim().toLowerCase();
+    return q ? entries.filter((e) => e.name.toLowerCase().includes(q)) : entries;
+  }, [browseData?.entries, folderFilter]);
+
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl rounded-xl bg-panel border border-strong shadow-elevated overflow-hidden">
+      <div className="w-full max-w-3xl rounded-xl bg-panel border border-strong shadow-elevated overflow-hidden">
         <div className="h-11 px-4 bg-card border-b border-subtle flex items-center justify-between">
           <div className="flex items-center gap-2">
             <FolderGit2 className="w-4 h-4 text-emerald-400" />
@@ -89,7 +168,10 @@ export function RepoManagerModal({
               <button
                 key={id}
                 type="button"
-                onClick={() => setTab(id)}
+                onClick={() => {
+                  setError(null);
+                  setTab(id);
+                }}
                 className={`px-3 py-1.5 rounded-md font-semibold border cursor-pointer ${
                   tab === id
                     ? 'bg-card border-emerald-500/60 text-emerald-300'
@@ -103,33 +185,128 @@ export function RepoManagerModal({
 
           {tab === 'open' && (
             <div className="space-y-2.5">
+              {/* Path input + Go + Native Choose Folder + Open */}
               <div className="flex gap-2">
                 <input
                   type="text"
                   value={openPath}
                   onChange={(e) => setOpenPath(e.target.value)}
-                  placeholder="Enter repository path..."
-                  className="flex-1 px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && openPath.trim()) {
+                      loadDir(openPath.trim());
+                    }
+                  }}
+                  placeholder="Enter path (e.g. D:\GitLab\GitTD) and press Enter..."
+                  className="flex-1 px-3 py-1.5 rounded-md bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-xs font-mono text-primary"
                 />
                 <button
                   type="button"
-                  onClick={() => loadDir(openPath)}
-                  className="px-3 py-1.5 rounded-md bg-card border border-subtle text-xs text-secondary hover:text-primary cursor-pointer"
+                  onClick={() => loadDir(openPath.trim() || undefined)}
+                  className="px-2.5 py-1.5 rounded-md bg-card border border-subtle hover:border-strong text-xs text-secondary hover:text-primary cursor-pointer"
                 >
-                  Browse
+                  Go
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNativePick('open')}
+                  className="px-3 py-1.5 rounded-md bg-card border border-cyan-500/50 hover:bg-cyan-500/15 text-xs text-cyan-300 font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Choose Folder...
                 </button>
                 <button
                   type="button"
                   disabled={busy || !openPath.trim()}
-                  onClick={() => submitOpen(openPath)}
-                  className="px-3 py-1.5 rounded-md bg-emerald-500 text-slate-950 font-bold text-xs cursor-pointer"
+                  onClick={() => submitOpen(openPath.trim())}
+                  className="px-3.5 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-bold text-xs cursor-pointer"
                 >
                   Open
                 </button>
               </div>
 
+              {/* Drive Chips & Quick Shortcut Pills */}
+              {browseData && (browseData.drives.length > 0 || browseData.quick_paths.length > 0) && (
+                <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                  {browseData.drives.map((drv) => (
+                    <button
+                      key={drv}
+                      type="button"
+                      onClick={() => loadDir(drv)}
+                      className={`px-2 py-0.5 rounded border font-mono flex items-center gap-1 cursor-pointer ${
+                        browseData.current.toUpperCase().startsWith(drv.toUpperCase())
+                          ? 'bg-cyan-500/15 border-cyan-500/50 text-cyan-300'
+                          : 'bg-panel border-subtle text-secondary hover:text-primary'
+                      }`}
+                    >
+                      <HardDrive className="w-3 h-3" />
+                      {drv}
+                    </button>
+                  ))}
+                  {browseData.quick_paths.map((qp) => (
+                    <button
+                      key={qp.path}
+                      type="button"
+                      onClick={() => loadDir(qp.path)}
+                      className="px-2 py-0.5 rounded bg-panel border border-subtle hover:border-emerald-500/50 text-secondary hover:text-primary cursor-pointer"
+                    >
+                      {qp.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Clickable Breadcrumbs & Filter */}
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-panel border border-subtle">
+                <div className="flex items-center gap-0.5 overflow-x-auto text-xs font-mono min-w-0">
+                  {breadcrumbs.map((crumb, idx) => (
+                    <div key={crumb.path} className="flex items-center shrink-0">
+                      {idx > 0 && <ChevronRight className="w-3 h-3 text-muted mx-0.5" />}
+                      <button
+                        type="button"
+                        onClick={() => loadDir(crumb.path)}
+                        className="px-1 py-0.5 rounded hover:bg-hover text-secondary hover:text-primary cursor-pointer"
+                      >
+                        {crumb.label}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="relative w-40 shrink-0">
+                  <Search className="w-3 h-3 text-muted absolute left-2 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={folderFilter}
+                    onChange={(e) => setFolderFilter(e.target.value)}
+                    placeholder="Filter folders..."
+                    className="w-full pl-6 pr-2 py-0.5 rounded bg-input border border-subtle text-[11px] text-primary"
+                  />
+                </div>
+              </div>
+
+              {/* Current Folder Is Git Repo CTA */}
+              {browseData?.is_current_git_repo && (
+                <div className="px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/50 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs text-emerald-300 font-semibold min-w-0">
+                    <FolderGit2 className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      Current folder is a Git repository ({browseData.current})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => submitOpen(browseData.current)}
+                    className="px-3 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shrink-0 cursor-pointer"
+                  >
+                    Open Current Folder as Git Repo
+                  </button>
+                </div>
+              )}
+
+              {/* Directory Listing */}
               {browseData && (
-                <div className="rounded-lg bg-panel border border-subtle max-h-64 overflow-y-auto divide-y divide-subtle/50">
+                <div className="rounded-lg bg-panel border border-subtle max-h-60 overflow-y-auto divide-y divide-subtle/50">
                   {browseData.parent && (
                     <button
                       type="button"
@@ -140,14 +317,13 @@ export function RepoManagerModal({
                       <span>.. ({browseData.parent})</span>
                     </button>
                   )}
-                  {browseData.entries.map((entry) => (
+                  {filteredEntries.map((entry) => (
                     <div
                       key={entry.path}
                       onClick={() => {
-                        if (entry.is_git_repo) submitOpen(entry.path);
-                        else if (entry.is_dir) loadDir(entry.path);
+                        if (entry.is_dir) loadDir(entry.path);
                       }}
-                      className="px-3 py-2 flex items-center justify-between text-xs hover:bg-hover cursor-pointer"
+                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-hover cursor-pointer"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         {entry.is_git_repo ? (
@@ -158,12 +334,27 @@ export function RepoManagerModal({
                         <span className="truncate font-mono text-primary">{entry.name}</span>
                       </div>
                       {entry.is_git_repo && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
-                          Git Repo
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                            Git Repo
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => submitOpen(entry.path)}
+                            className="px-2.5 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] cursor-pointer"
+                          >
+                            Open
+                          </button>
+                        </div>
                       )}
                     </div>
                   ))}
+                  {filteredEntries.length === 0 && (
+                    <div className="py-6 text-center text-xs text-muted">
+                      No matching folders found in this directory.
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -171,13 +362,23 @@ export function RepoManagerModal({
 
           {tab === 'init' && (
             <div className="space-y-2.5 p-3 rounded-lg bg-panel border border-subtle">
-              <input
-                type="text"
-                value={initPath}
-                onChange={(e) => setInitPath(e.target.value)}
-                placeholder="New repository directory path"
-                className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={initPath}
+                  onChange={(e) => setInitPath(e.target.value)}
+                  placeholder="New repository directory path"
+                  className="flex-1 px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleNativePick('init')}
+                  className="px-3 py-1.5 rounded-md bg-card border border-cyan-500/50 text-xs text-cyan-300 font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Choose Folder...
+                </button>
+              </div>
               <input
                 type="text"
                 value={initBranch}
@@ -192,7 +393,7 @@ export function RepoManagerModal({
                   setBusy(true);
                   setError(null);
                   try {
-                    await api.initRepo(initPath, initBranch || 'main');
+                    await api.initRepo(initPath.trim(), initBranch || 'main');
                     await onRepoOpened();
                     onClose();
                   } catch (e) {
@@ -218,13 +419,23 @@ export function RepoManagerModal({
                 placeholder="https://github.com/owner/repo.git"
                 className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
               />
-              <input
-                type="text"
-                value={cloneDest}
-                onChange={(e) => setCloneDest(e.target.value)}
-                placeholder="Destination local directory"
-                className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={cloneDest}
+                  onChange={(e) => setCloneDest(e.target.value)}
+                  placeholder="Destination local directory"
+                  className="flex-1 px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleNativePick('clone')}
+                  className="px-3 py-1.5 rounded-md bg-card border border-cyan-500/50 text-xs text-cyan-300 font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Choose Folder...
+                </button>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={cloneAccount}

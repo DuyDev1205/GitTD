@@ -37,10 +37,23 @@ export interface BrowseEntry {
   is_git_repo: boolean;
 }
 
+export interface QuickPath {
+  name: string;
+  path: string;
+}
+
 export interface BrowseResponse {
   current: string;
   parent: string | null;
+  is_current_git_repo: boolean;
+  drives: string[];
+  quick_paths: QuickPath[];
   entries: BrowseEntry[];
+}
+
+export interface PickFolderResponse {
+  cancelled: boolean;
+  path: string | null;
 }
 
 export type EdgeType = 'straight' | 'merge' | 'branch';
@@ -435,4 +448,28 @@ export interface PullAndPushResponse {
   updated: boolean;
   pushed: boolean;
   summary: string;
+}
+
+export interface UpdateCheckResponse {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_name?: string;
+  release_notes?: string;
+  release_url?: string;
+  published_at?: string;
+  asset_name?: string;
+  asset_url?: string;
+  asset_size?: number;
+  sha256_url?: string;
+  can_self_update: boolean;
+  platform?: string;
+}
+
+export interface UpdateApplyResponse {
+  ok: boolean;
+  status: string;
+  downloaded_path?: string;
+  verified_sha256?: string;
+  message: string;
 }

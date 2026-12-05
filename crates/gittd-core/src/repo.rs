@@ -1,8 +1,9 @@
 use crate::diff::{parse_diff_output, parse_single_file_diff, synthesize_untracked_diff, FileDiff};
 use crate::error::{GitError, Result};
 use crate::git::{
-    ensure_within_repo, run_git_in_repo, run_git_raw, validate_path_arg, validate_ref_name,
-    validate_ref_or_rev, validate_remote_url, validate_repo_dir, validate_text_no_nul,
+    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_raw, validate_path_arg,
+    validate_ref_name, validate_ref_or_rev, validate_remote_url, validate_repo_dir,
+    validate_text_no_nul,
 };
 use crate::layout::{compute_layout, GraphEdge, LayoutInput};
 use serde::{Deserialize, Serialize};
@@ -69,9 +70,18 @@ pub struct DirEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickPath {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowseResponse {
     pub current: String,
     pub parent: Option<String>,
+    pub is_current_git_repo: bool,
+    pub drives: Vec<String>,
+    pub quick_paths: Vec<QuickPath>,
     pub entries: Vec<DirEntry>,
 }
 
@@ -277,13 +287,14 @@ pub async fn open_repo(path: &Path) -> Result<RepoInfo> {
     let canonical = validate_repo_dir(path).await?;
     let (head_branch, head_sha, is_detached) = read_head_info(&canonical).await;
     let repo_state = detect_repo_state(&canonical).await;
+    let clean_path = clean_display_path(&canonical);
     let name = canonical
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| canonical.to_string_lossy().into_owned());
+        .unwrap_or_else(|| clean_path.clone());
 
     Ok(RepoInfo {
-        path: canonical.to_string_lossy().into_owned(),
+        path: clean_path,
         name,
         head_branch,
         head_sha,
@@ -364,7 +375,7 @@ pub async fn browse_directory(path: Option<&Path>) -> Result<BrowseResponse> {
         Some(p) => {
             let s = p.to_string_lossy();
             validate_text_no_nul(&s, "path")?;
-            p.to_path_buf()
+            normalize_browse_input(p)
         }
         None => default_browse_root(),
     };
@@ -377,39 +388,157 @@ pub async fn browse_directory(path: Option<&Path>) -> Result<BrowseResponse> {
         return Err(GitError::RepoNotFound(canonical));
     }
 
-    let parent = canonical
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned());
+    let current = clean_display_path(&canonical);
+    let clean_current_path = PathBuf::from(&current);
+    let parent = if is_drive_or_fs_root(&clean_current_path) {
+        None
+    } else {
+        clean_current_path.parent().map(clean_display_path)
+    };
+    let is_current_git_repo = canonical.join(".git").exists();
+    let drives = enumerate_drives();
+    let quick_paths = collect_quick_paths();
 
     let mut entries = Vec::new();
     let mut read_dir = tokio::fs::read_dir(&canonical).await?;
     while let Ok(Some(entry)) = read_dir.next_entry().await {
         let name = entry.file_name().to_string_lossy().into_owned();
+        if is_noisy_system_folder(&name) {
+            continue;
+        }
         let entry_path = entry.path();
-        let is_dir = entry
-            .file_type()
-            .await
-            .map(|ft| ft.is_dir())
-            .unwrap_or(false);
+        let is_dir = match entry.file_type().await {
+            Ok(ft) if ft.is_dir() => true,
+            Ok(ft) if ft.is_symlink() => tokio::fs::metadata(&entry_path)
+                .await
+                .map(|m| m.is_dir())
+                .unwrap_or(false),
+            Ok(_) => false,
+            Err(_) => tokio::fs::metadata(&entry_path)
+                .await
+                .map(|m| m.is_dir())
+                .unwrap_or(false),
+        };
         if !is_dir {
             continue;
         }
         let is_git_repo = entry_path.join(".git").exists();
         entries.push(DirEntry {
             name,
-            path: entry_path.to_string_lossy().into_owned(),
+            path: clean_display_path(&entry_path),
             is_dir,
             is_git_repo,
         });
     }
 
-    entries.sort_by_key(|a| a.name.to_lowercase());
+    entries.sort_by_key(|a| (!a.is_git_repo, a.name.to_lowercase()));
 
     Ok(BrowseResponse {
-        current: canonical.to_string_lossy().into_owned(),
+        current,
         parent,
+        is_current_git_repo,
+        drives,
+        quick_paths,
         entries,
     })
+}
+
+fn normalize_browse_input(p: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        let trimmed = s.trim();
+        let bytes = trimmed.as_bytes();
+        if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(format!("{trimmed}\\"));
+        }
+        PathBuf::from(trimmed)
+    }
+    #[cfg(not(windows))]
+    {
+        p.to_path_buf()
+    }
+}
+
+fn is_drive_or_fs_root(p: &Path) -> bool {
+    if p.parent().is_none() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        let b = s.as_bytes();
+        if b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_noisy_system_folder(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "$recycle.bin" | "system volume information" | "config.msi"
+    )
+}
+
+fn enumerate_drives() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let mut drives = Vec::new();
+        for ch in b'A'..=b'Z' {
+            let root = format!("{}:\\", ch as char);
+            if Path::new(&root).exists() {
+                drives.push(root);
+            }
+        }
+        drives
+    }
+    #[cfg(not(windows))]
+    {
+        vec!["/".to_string()]
+    }
+}
+
+fn collect_quick_paths() -> Vec<QuickPath> {
+    let mut candidates: Vec<(&str, PathBuf)> = Vec::new();
+    let home = default_browse_root();
+    candidates.push(("Home", home.clone()));
+    candidates.push(("Desktop", home.join("Desktop")));
+    candidates.push(("Documents", home.join("Documents")));
+
+    #[cfg(windows)]
+    {
+        candidates.push(("GitLab", PathBuf::from(r"D:\GitLab")));
+        candidates.push(("Projects (D:)", PathBuf::from(r"D:\Projects")));
+        candidates.push(("Projects (C:)", PathBuf::from(r"C:\Projects")));
+        candidates.push(("Dev (C:)", PathBuf::from(r"C:\Dev")));
+    }
+
+    candidates.push(("Projects", home.join("Projects")));
+    candidates.push(("GitHub", home.join("Documents").join("GitHub")));
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (label, p) in candidates {
+        if !p.is_dir() {
+            continue;
+        }
+        let resolved = std::fs::canonicalize(&p).unwrap_or(p);
+        let cleaned = clean_display_path(&resolved);
+        let dedup_key = if cfg!(windows) {
+            cleaned.to_ascii_lowercase()
+        } else {
+            cleaned.clone()
+        };
+        if seen.insert(dedup_key) {
+            out.push(QuickPath {
+                name: label.to_string(),
+                path: cleaned,
+            });
+        }
+    }
+    out
 }
 
 fn default_browse_root() -> PathBuf {
@@ -1204,7 +1333,7 @@ async fn read_worktrees(repo: &Path) -> Result<Vec<WorktreeInfo>> {
             if let Some(path) = cur_path.take() {
                 let is_main = worktrees.is_empty();
                 worktrees.push(WorktreeInfo {
-                    path,
+                    path: clean_display_path(Path::new(&path)),
                     head_sha: cur_head.take(),
                     branch: cur_branch.take(),
                     is_bare: cur_bare,

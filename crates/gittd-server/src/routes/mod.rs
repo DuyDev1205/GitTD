@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::assets::static_asset_handler;
 use crate::security_mw::{loopback_and_auth_middleware, security_headers_middleware};
 use crate::state::AppState;
+use crate::updater::{update_apply_handler, update_check_handler};
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponseDto {
@@ -61,6 +62,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/repos/init", post(repos::init_repo_handler))
         .route("/repos/clone", post(repos::clone_repo_handler))
         .route("/repos/browse", post(repos::browse_handler))
+        .route("/repos/close", post(repos::close_repo_handler))
+        .route("/repos/pick-folder", post(repos::pick_folder_handler))
+        // Auto-Updater
+        .route("/update/check", get(update_check_handler))
+        .route("/update/apply", post(update_apply_handler))
         // Git graph, inspection & staging
         .route("/git/graph", get(git::graph_handler))
         .route("/git/status", get(git::status_handler))

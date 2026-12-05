@@ -139,6 +139,16 @@ impl AppState {
         save_recent_repos(&self.data_dir.join("recent_repos.json"), &recent, active.as_deref());
     }
 
+    pub async fn close_repo(&self, path: &str) {
+        let mut recent = self.recent_repos.lock().await;
+        recent.retain(|r| r.path != path);
+        let mut active = self.active_repo.lock().await;
+        if active.as_deref() == Some(path) {
+            *active = recent.first().map(|r| r.path.clone());
+        }
+        save_recent_repos(&self.data_dir.join("recent_repos.json"), &recent, active.as_deref());
+    }
+
     pub async fn persist_accounts(&self) {
         let guard = self.accounts.lock().await;
         let metas: Vec<PersistedAccountMeta> = guard

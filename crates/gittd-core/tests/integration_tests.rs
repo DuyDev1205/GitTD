@@ -1,6 +1,6 @@
 use gittd_core::{
-    add_remote, browse_directory, checkout_branch, cherry_pick, clone_repo, commit_changes,
-    compute_layout, create_branch, create_tag, delete_branch, delete_tag, discard,
+    add_remote, browse_directory, checkout_branch, cherry_pick, clean_display_path, clone_repo,
+    commit_changes, compute_layout, create_branch, create_tag, delete_branch, delete_tag, discard,
     ensure_within_repo, fetch, get_blame, get_commit_detail, get_diff, get_file_conflicts,
     get_graph, get_reflog, get_refs, get_status, git_version, init_repo, merge, open_repo,
     parse_conflicts, parse_diff_output, parse_porcelain_v2_z, pull, pull_then_push,
@@ -23,21 +23,87 @@ async fn setup_repo_with_user(dir: &Path) {
         .expect("set user.email");
 }
 
+#[test]
+fn test_clean_display_path() {
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            clean_display_path(Path::new(r"\\?\D:\GitLab\GitTD")),
+            r"D:\GitLab\GitTD"
+        );
+        assert_eq!(
+            clean_display_path(Path::new(r"\\?\UNC\server\share\repo")),
+            r"\\server\share\repo"
+        );
+        assert_eq!(
+            clean_display_path(Path::new(r"C:\Users\dev")),
+            r"C:\Users\dev"
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(clean_display_path(Path::new("/tmp/repo")), "/tmp/repo");
+    }
+}
+
 #[tokio::test]
 async fn test_git_version_and_browse() {
     let ver = git_version().await.expect("git_version");
     assert!(!ver.is_empty());
 
     let tmp = TempDir::new().unwrap();
-    let repo_dir = tmp.path().join("my-repo");
-    setup_repo_with_user(&repo_dir).await;
+    let repo_dir = tmp.path().join("z-my-repo");
+    let info = init_repo(&repo_dir, Some("main")).await.expect("init_repo");
+    assert!(!info.path.starts_with(r"\\?\"));
 
-    let plain_dir = tmp.path().join("plain-folder");
+    let plain_dir = tmp.path().join("a-plain-folder");
     std::fs::create_dir_all(&plain_dir).unwrap();
 
+    // Noisy Windows system folders must be filtered out
+    std::fs::create_dir_all(tmp.path().join("$Recycle.Bin")).unwrap();
+
     let browse = browse_directory(Some(tmp.path())).await.expect("browse");
-    assert!(browse.entries.iter().any(|e| e.name == "my-repo" && e.is_dir && e.is_git_repo));
-    assert!(browse.entries.iter().any(|e| e.name == "plain-folder" && e.is_dir && !e.is_git_repo));
+    assert!(!browse.current.starts_with(r"\\?\"));
+    assert!(!browse.is_current_git_repo);
+    assert!(!browse.drives.is_empty());
+    assert!(!browse.quick_paths.is_empty());
+    if let Some(ref parent) = browse.parent {
+        assert!(!parent.starts_with(r"\\?\"));
+    }
+    for qp in &browse.quick_paths {
+        assert!(!qp.path.starts_with(r"\\?\"));
+    }
+
+    // Git repos must sort before plain folders even when alphabetically later (`z-my-repo` before `a-plain-folder`)
+    assert_eq!(browse.entries.len(), 2);
+    assert_eq!(browse.entries[0].name, "z-my-repo");
+    assert!(browse.entries[0].is_git_repo);
+    assert!(!browse.entries[0].path.starts_with(r"\\?\"));
+    assert_eq!(browse.entries[1].name, "a-plain-folder");
+    assert!(!browse.entries[1].is_git_repo);
+
+    // Browsing inside a git repo sets `is_current_git_repo = true`
+    let inside_repo = browse_directory(Some(&repo_dir)).await.expect("browse inside repo");
+    assert!(inside_repo.is_current_git_repo);
+
+    // Browsing a drive root returns `parent == None` and strips `\\?\`
+    let first_drive = &browse.drives[0];
+    let drive_browse = browse_directory(Some(Path::new(first_drive)))
+        .await
+        .expect("browse drive root");
+    assert_eq!(drive_browse.parent, None);
+    assert!(!drive_browse.current.starts_with(r"\\?\"));
+
+    #[cfg(windows)]
+    {
+        // Bare drive input `"C:"` normalizes cleanly to `"C:\"`
+        let bare = first_drive.trim_end_matches('\\');
+        let normalized = browse_directory(Some(Path::new(bare)))
+            .await
+            .expect("browse bare drive");
+        assert_eq!(normalized.parent, None);
+        assert_eq!(normalized.current, *first_drive);
+    }
 }
 
 #[tokio::test]

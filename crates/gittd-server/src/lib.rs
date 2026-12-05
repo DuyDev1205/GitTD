@@ -5,6 +5,7 @@ pub mod launcher;
 pub mod routes;
 pub mod security_mw;
 pub mod state;
+pub mod updater;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;

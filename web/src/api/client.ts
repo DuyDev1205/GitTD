@@ -16,6 +16,7 @@ import type {
   GraphResponse,
   HealthResponse,
   IssueItem,
+  PickFolderResponse,
   PkceStart,
   ProviderAccount,
   ProviderKind,
@@ -34,6 +35,8 @@ import type {
   SecurityStatusResponse,
   SshKeyItem,
   StatusResponse,
+  UpdateApplyResponse,
+  UpdateCheckResponse,
 } from '../types/api';
 import { scanTextForSecrets } from '../utils/crypto';
 import { demoBackend } from './demoBackend';
@@ -230,9 +233,109 @@ class GitTdApiClient {
 
   async browseFs(path?: string): Promise<BrowseResponse> {
     if (this.mode === 'demo') return demoBackend.browse(path);
-    return this.request<BrowseResponse>('/api/v1/repos/browse', {
+    const raw = await this.request<BrowseResponse>('/api/v1/repos/browse', {
       method: 'POST',
       body: JSON.stringify({ path }),
+    });
+    return {
+      ...raw,
+      is_current_git_repo: raw.is_current_git_repo ?? false,
+      drives: raw.drives ?? [],
+      quick_paths: raw.quick_paths ?? [],
+    };
+  }
+
+  async pickFolder(initial_path?: string): Promise<PickFolderResponse> {
+    if (this.mode === 'demo' || !this.serverAvailable) {
+      return { cancelled: false, path: 'demo://DuyDev1205/GitTD' };
+    }
+    return this.request<PickFolderResponse>('/api/v1/repos/pick-folder', {
+      method: 'POST',
+      body: JSON.stringify({ initial_path }),
+    });
+  }
+
+  async closeRepo(path: string): Promise<ReposResponse> {
+    if (this.mode === 'demo') return demoBackend.closeRepo(path);
+    const raw = await this.request<{ recent: Array<RepoSummary | string>; active_path: string | null }>(
+      '/api/v1/repos/close',
+      { method: 'POST', body: JSON.stringify({ path }) },
+    );
+    const recent: RepoSummary[] = (raw.recent ?? []).map((item) =>
+      typeof item === 'string'
+        ? { path: item, name: item.split(/[\\/]/).filter(Boolean).pop() || item }
+        : item,
+    );
+    return { recent, active_path: raw.active_path };
+  }
+
+  // --- Auto-Updater ---
+
+  async checkForUpdates(): Promise<UpdateCheckResponse> {
+    const currentVersion =
+      (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.0').replace(/^v/, '');
+
+    if (this.mode !== 'demo' && this.serverAvailable) {
+      return this.request<UpdateCheckResponse>('/api/v1/update/check');
+    }
+
+    const resp = await fetch('https://api.github.com/repos/DuyDev1205/GitTD/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (!resp.ok) {
+      throw new ApiError(`Release check failed (${resp.status})`, resp.status);
+    }
+    const rel = (await resp.json()) as {
+      tag_name: string;
+      name?: string;
+      body?: string;
+      html_url?: string;
+      published_at?: string;
+      assets?: Array<{ name: string; browser_download_url: string; size: number }>;
+    };
+
+    const latestVersion = (rel.tag_name || currentVersion).replace(/^v/, '');
+    const ua = navigator.userAgent.toLowerCase();
+    const platform = ua.includes('mac') ? 'macos' : ua.includes('win') ? 'windows' : 'web';
+    const assets = rel.assets ?? [];
+    const preferred =
+      assets.find((a) =>
+        platform === 'macos'
+          ? a.name.endsWith('.dmg')
+          : platform === 'windows'
+            ? a.name.endsWith('-windows-x64.exe')
+            : a.name.startsWith('gittd-web-'),
+      ) ?? assets.find((a) => a.name.startsWith('gittd-web-'));
+    const shaAsset = assets.find((a) => a.name === 'SHA256SUMS.txt');
+
+    return {
+      current_version: currentVersion,
+      latest_version: latestVersion,
+      update_available: compareSemver(latestVersion, currentVersion) > 0,
+      release_name: rel.name || rel.tag_name,
+      release_notes: rel.body || '',
+      release_url: rel.html_url || 'https://github.com/DuyDev1205/GitTD/releases',
+      published_at: rel.published_at,
+      asset_name: preferred?.name,
+      asset_url: preferred?.browser_download_url,
+      asset_size: preferred?.size,
+      sha256_url: shaAsset?.browser_download_url,
+      can_self_update: false,
+      platform,
+    };
+  }
+
+  async applyUpdate(req: {
+    asset_url: string;
+    asset_name: string;
+    sha256_url?: string;
+  }): Promise<UpdateApplyResponse> {
+    if (this.mode === 'demo' || !this.serverAvailable) {
+      throw new ApiError('Self-update is only available in Desktop/Server mode.', 400);
+    }
+    return this.request<UpdateApplyResponse>('/api/v1/update/apply', {
+      method: 'POST',
+      body: JSON.stringify(req),
     });
   }
 
@@ -945,3 +1048,15 @@ function normalizeCommitNode(node: CommitNode, headBranch?: string | null): Comm
 }
 
 export const api = new GitTdApiClient();
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.split('.').map((n) => parseInt(n.replace(/[^0-9].*$/, ''), 10) || 0);
+  const pb = b.split('.').map((n) => parseInt(n.replace(/[^0-9].*$/, ''), 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
