@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-web:
+    name: Build Web Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+      - name: Build Web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Package Web Zip
+        run: |
+          VERSION="${GITHUB_REF_NAME:-v0.1.0}"
+          mkdir -p dist/releases
+          (cd web/dist && zip -r "../../dist/releases/gittd-web-${VERSION}.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web-zip
+          path: dist/releases/gittd-web-*.zip
+
+  deploy-pages:
+    name: Deploy GitHub Pages
+    needs: build-web
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  build-windows:
+    name: Build Windows (Portable EXE + Tauri NSIS)
+    needs: build-web
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Standalone Portable EXE
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.1.0" }
+          cargo build --release -p gittd-server
+          New-Item -ItemType Directory -Force -Path dist/releases | Out-Null
+          Copy-Item -Force target/release/gittd-server.exe "dist/releases/Git-TD-$version-windows-x64.exe"
+      - name: Build Tauri v2 NSIS Installer
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: .
+          args: --bundles nsis
+      - name: Collect NSIS Installer
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.1.0" }
+          $nsis = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item -Force $nsis.FullName "dist/releases/Git-TD-$version-windows-x64-setup.exe"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/releases/*.exe
+
+  build-macos:
+    name: Build macOS Universal (.dmg)
+    needs: build-web
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Tauri v2 Universal DMG
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: .
+          args: --target universal-apple-darwin --bundles dmg
+      - name: Collect Universal DMG
+        run: |
+          VERSION="${GITHUB_REF_NAME:-v0.1.0}"
+          mkdir -p dist/releases
+          DMG_FILE="$(find target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' | head -n 1)"
+          cp -f "$DMG_FILE" "dist/releases/Git-TD-${VERSION}-macos-universal.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/releases/*.dmg
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-web, build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Prepare Release Assets & SHA256SUMS
+        run: |
+          mkdir -p release-assets
+          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \) -exec cp -f {} release-assets/ \;
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

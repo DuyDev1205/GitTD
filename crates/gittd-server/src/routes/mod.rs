@@ -1,0 +1,170 @@
+pub mod git;
+pub mod providers;
+pub mod repos;
+pub mod security;
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::middleware;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::Serialize;
+
+use crate::assets::static_asset_handler;
+use crate::security_mw::{loopback_and_auth_middleware, security_headers_middleware};
+use crate::state::AppState;
+
+#[derive(Debug, Serialize)]
+pub struct HealthResponseDto {
+    pub status: &'static str,
+    pub version: String,
+    pub mode: &'static str,
+    pub git_version: String,
+    pub os: &'static str,
+    pub arch: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuthBootstrapDto {
+    pub token: String,
+    pub mode: &'static str,
+    pub version: String,
+}
+
+async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthResponseDto> {
+    Json(HealthResponseDto {
+        status: "ok",
+        version: state.version.clone(),
+        mode: state.mode.as_str(),
+        git_version: state.git_version.clone(),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+    })
+}
+
+async fn auth_bootstrap_handler(State(state): State<Arc<AppState>>) -> Json<AuthBootstrapDto> {
+    Json(AuthBootstrapDto {
+        token: state.session_token.clone(),
+        mode: state.mode.as_str(),
+        version: state.version.clone(),
+    })
+}
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let api = Router::new()
+        .route("/health", get(health_handler))
+        .route("/auth/bootstrap", get(auth_bootstrap_handler))
+        // Repositories
+        .route("/repos", get(repos::list_repos))
+        .route("/repos/open", post(repos::open_repo_handler))
+        .route("/repos/init", post(repos::init_repo_handler))
+        .route("/repos/clone", post(repos::clone_repo_handler))
+        .route("/repos/browse", post(repos::browse_handler))
+        // Git graph, inspection & staging
+        .route("/git/graph", get(git::graph_handler))
+        .route("/git/status", get(git::status_handler))
+        .route("/git/refs", get(git::refs_handler))
+        .route("/git/commit/:sha", get(git::commit_detail_handler))
+        .route("/git/diff", get(git::diff_handler))
+        .route("/git/blame", get(git::blame_handler))
+        .route("/git/reflog", get(git::reflog_handler))
+        .route("/git/conflicts", get(git::conflicts_handler))
+        .route("/git/conflicts/resolve", post(git::resolve_conflict_handler))
+        .route("/git/stage", post(git::stage_handler))
+        .route("/git/unstage", post(git::unstage_handler))
+        .route("/git/discard", post(git::discard_handler))
+        .route("/git/commit", post(git::commit_handler))
+        .route("/git/undo", post(git::undo_handler))
+        .route("/git/redo", post(git::redo_handler))
+        // Git branches, merges, tags, stashes, remotes
+        .route("/git/branch/create", post(git::branch_create_handler))
+        .route("/git/branch/checkout", post(git::branch_checkout_handler))
+        .route("/git/branch/delete", post(git::branch_delete_handler))
+        .route("/git/branch/rename", post(git::branch_rename_handler))
+        .route("/git/merge", post(git::merge_handler))
+        .route("/git/rebase", post(git::rebase_handler))
+        .route("/git/cherry-pick", post(git::cherry_pick_handler))
+        .route("/git/revert", post(git::revert_handler))
+        .route("/git/reset", post(git::reset_handler))
+        .route("/git/tag/create", post(git::tag_create_handler))
+        .route("/git/tag/delete", post(git::tag_delete_handler))
+        .route("/git/stash/save", post(git::stash_save_handler))
+        .route("/git/stash/apply", post(git::stash_apply_handler))
+        .route("/git/stash/drop", post(git::stash_drop_handler))
+        .route("/git/remote/fetch", post(git::remote_fetch_handler))
+        .route("/git/remote/pull", post(git::remote_pull_handler))
+        .route("/git/remote/push", post(git::remote_push_handler))
+        .route("/git/remote/add", post(git::remote_add_handler))
+        .route("/git/remote/remove", post(git::remote_remove_handler))
+        // Security Center
+        .route("/security/status", get(security::security_status_handler))
+        .route("/security/vault/init", post(security::vault_init_handler))
+        .route("/security/vault/unlock", post(security::vault_unlock_handler))
+        .route("/security/vault/lock", post(security::vault_lock_handler))
+        .route("/security/scan-staged", post(security::scan_staged_handler))
+        .route("/security/scan-text", post(security::scan_text_handler))
+        .route("/security/ssh/keys", get(security::ssh_keys_handler))
+        .route("/security/ssh/generate", post(security::ssh_generate_handler))
+        .route("/security/ssh/test", post(security::ssh_test_handler))
+        .route("/security/gpg/keys", get(security::gpg_keys_handler))
+        .route("/security/gpg/configure", post(security::gpg_configure_handler))
+        .route("/security/audit", get(security::audit_log_handler))
+        // Providers Hub
+        .route("/providers/accounts", get(providers::list_accounts_handler))
+        .route("/providers/connect/pat", post(providers::connect_pat_handler))
+        .route(
+            "/providers/connect/github-device/start",
+            post(providers::github_device_start_handler),
+        )
+        .route(
+            "/providers/connect/github-device/poll",
+            post(providers::github_device_poll_handler),
+        )
+        .route(
+            "/providers/connect/gitlab-pkce/start",
+            post(providers::gitlab_pkce_start_handler),
+        )
+        .route(
+            "/providers/connect/gitlab-pkce/exchange",
+            post(providers::gitlab_pkce_exchange_handler),
+        )
+        .route(
+            "/providers/accounts/:id",
+            delete(providers::disconnect_account_handler),
+        )
+        .route(
+            "/providers/:account_id/repos",
+            get(providers::list_repos_handler),
+        )
+        .route(
+            "/providers/:account_id/pulls",
+            get(providers::list_pulls_handler).post(providers::create_pull_handler),
+        )
+        .route(
+            "/providers/:account_id/pulls/merge",
+            post(providers::merge_pull_handler),
+        )
+        .route(
+            "/providers/:account_id/issues",
+            get(providers::list_issues_handler),
+        )
+        .route(
+            "/providers/:account_id/ci",
+            get(providers::list_ci_handler),
+        )
+        .route(
+            "/providers/:account_id/ssh-keys",
+            post(providers::upload_ssh_key_handler),
+        );
+
+    Router::new()
+        .nest("/api/v1", api)
+        .fallback(static_asset_handler)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            loopback_and_auth_middleware,
+        ))
+        .layer(middleware::from_fn(security_headers_middleware))
+        .with_state(state)
+}

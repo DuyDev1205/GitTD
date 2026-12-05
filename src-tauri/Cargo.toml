@@ -1,0 +1,24 @@
+[package]
+name = "gittd-desktop"
+version = "0.1.0"
+description = "Git TD - A fast, security-first Git desktop client built in Rust"
+authors = ["Git TD Contributors"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "gittd_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+gittd-core = { path = "../crates/gittd-core" }
+gittd-security = { path = "../crates/gittd-security" }
+gittd-providers = { path = "../crates/gittd-providers" }
+gittd-server = { path = "../crates/gittd-server" }

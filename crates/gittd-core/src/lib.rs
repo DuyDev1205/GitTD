@@ -1,0 +1,34 @@
+pub mod conflict;
+pub mod diff;
+pub mod error;
+pub mod git;
+pub mod layout;
+pub mod ops;
+pub mod repo;
+
+pub use conflict::{get_file_conflicts, parse_conflicts, resolve_conflict, ConflictBlock, ConflictFile};
+pub use diff::{
+    parse_diff_output, parse_hunk_header, parse_single_file_diff, synthesize_untracked_diff,
+    DiffHunk, DiffLine, DiffLineKind, FileDiff,
+};
+pub use error::{GitError, Result};
+pub use git::{
+    ensure_within_repo, run_git_in_repo, run_git_raw, validate_arg_safe, validate_path_arg,
+    validate_ref_name, validate_ref_or_rev, validate_remote_url, validate_repo_dir,
+    validate_text_no_nul, GitOutput,
+};
+pub use layout::{compute_layout, EdgeType, GraphEdge, GraphLayoutResult, LayoutInput, NodeLayout};
+pub use ops::{
+    add_remote, checkout_branch, cherry_pick, commit_changes, create_branch, create_tag,
+    delete_branch, delete_tag, discard, fetch, merge, pull, push, rebase, redo, remove_remote,
+    rename_branch, reset, revert, stage, stash_apply, stash_drop, stash_save, undo, unstage,
+    CommitResult, ResetMode, UndoManager, UndoRedoResult,
+};
+pub use repo::{
+    browse_directory, detect_repo_state, get_blame, get_commit_detail, get_commit_diffs, get_diff,
+    get_graph, get_reflog, get_refs, get_status, git_version, init_repo, open_repo, clone_repo,
+    parse_blame_porcelain, parse_porcelain_v2_z, BlameLine, BlameResponse, BranchInfo,
+    BrowseResponse, CommitDetail, CommitFileChange, CommitNode, DirEntry, GpgStatus, GraphRef,
+    GraphResponse, RefType, ReflogEntry, RefsResponse, RemoteBranchInfo, RemoteInfo, RepoInfo,
+    RepoState, StashInfo, StatusEntry, StatusResponse, SubmoduleInfo, TagInfo, WorktreeInfo,
+};

@@ -1,0 +1,28 @@
+[package]
+name = "gittd-security"
+version = "0.1.0"
+edition = "2021"
+description = "Security primitives for Git TD: Argon2id/AES-256-GCM credential vault, secret leak scanner, SSH/GPG helpers, hash-chained audit log, and input sanitization"
+
+[dependencies]
+aes-gcm = "0.10"
+argon2 = "0.5"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["now", "serde", "std"] }
+hex = "0.4"
+hmac = "0.12"
+rand = "0.8"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+

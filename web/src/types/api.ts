@@ -1,0 +1,411 @@
+export type ThemeName = 'kraken-dark' | 'midnight-oled' | 'crisp-light';
+
+export type AppMode = 'desktop' | 'web' | 'demo';
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  mode: string;
+  git_version: string;
+  os: string;
+  arch: string;
+}
+
+export interface AuthBootstrapResponse {
+  token: string;
+  mode: string;
+  version: string;
+}
+
+export interface RepoSummary {
+  path: string;
+  name: string;
+  branch?: string;
+  last_opened?: string;
+  is_demo?: boolean;
+}
+
+export interface ReposResponse {
+  recent: RepoSummary[];
+  active_path: string | null;
+}
+
+export interface BrowseEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  is_git_repo: boolean;
+}
+
+export interface BrowseResponse {
+  current: string;
+  parent: string | null;
+  entries: BrowseEntry[];
+}
+
+export type EdgeType = 'straight' | 'merge' | 'branch';
+
+export interface GraphEdge {
+  from_lane: number;
+  to_lane: number;
+  to_sha: string;
+  color_index: number;
+  edge_type: EdgeType;
+}
+
+export interface RefBadge {
+  name: string;
+  kind: 'head' | 'local' | 'remote' | 'tag' | 'stash';
+  is_head?: boolean;
+  remote?: string;
+}
+
+export type GpgStatus = 'good' | 'bad' | 'unknown' | 'expired' | 'none' | 'G' | 'B' | 'U' | 'E' | 'N';
+
+export interface CommitNode {
+  sha: string;
+  short_sha: string;
+  parents: string[];
+  summary: string;
+  body?: string;
+  author_name: string;
+  author_email: string;
+  author_date: string;
+  committer_date?: string;
+  gpg_status?: GpgStatus;
+  gpg_signer?: string;
+  refs: RefBadge[];
+  lane: number;
+  color_index: number;
+  edges: GraphEdge[];
+  ci_status?: 'success' | 'pending' | 'failure' | null;
+}
+
+export type RepoState = 'clean' | 'merging' | 'rebasing' | 'cherry-picking' | 'reverting' | string;
+
+export interface GraphResponse {
+  nodes: CommitNode[];
+  max_lanes: number;
+  has_more: boolean;
+  head_branch: string | null;
+  head_sha: string | null;
+  is_detached: boolean;
+  repo_state: RepoState;
+}
+
+export type FileStatusCode = 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';
+
+export interface StatusFileEntry {
+  path: string;
+  old_path?: string;
+  status: FileStatusCode;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface StatusResponse {
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  staged: StatusFileEntry[];
+  unstaged: StatusFileEntry[];
+  untracked: StatusFileEntry[];
+  conflicted: StatusFileEntry[];
+  repo_state: RepoState;
+}
+
+export interface BranchRef {
+  name: string;
+  sha: string;
+  upstream?: string | null;
+  ahead?: number;
+  behind?: number;
+  is_head?: boolean;
+  remote?: string;
+}
+
+export interface RemoteInfo {
+  name: string;
+  fetch_url: string;
+  push_url?: string;
+  provider?: 'github' | 'gitlab' | 'bitbucket' | 'generic';
+}
+
+export interface TagRef {
+  name: string;
+  sha: string;
+  message?: string;
+  tagger?: string;
+  date?: string;
+}
+
+export interface StashRef {
+  index: number;
+  ref_name: string;
+  sha: string;
+  branch?: string;
+  message: string;
+  date?: string;
+}
+
+export interface WorktreeRef {
+  path: string;
+  sha: string;
+  branch?: string;
+  is_main?: boolean;
+  locked?: boolean;
+}
+
+export interface SubmoduleRef {
+  name: string;
+  path: string;
+  sha: string;
+  url?: string;
+  status?: string;
+}
+
+export interface RefsResponse {
+  local_branches: BranchRef[];
+  remote_branches: BranchRef[];
+  remotes: RemoteInfo[];
+  tags: TagRef[];
+  stashes: StashRef[];
+  worktrees: WorktreeRef[];
+  submodules: SubmoduleRef[];
+}
+
+export interface CommitFileChange {
+  path: string;
+  old_path?: string;
+  status: FileStatusCode;
+  additions: number;
+  deletions: number;
+}
+
+export interface CommitDetailResponse {
+  commit: CommitNode;
+  files: CommitFileChange[];
+  raw_gpg_output?: string | null;
+}
+
+export interface DiffLine {
+  kind: 'context' | 'add' | 'del';
+  old_line: number | null;
+  new_line: number | null;
+  content: string;
+}
+
+export interface DiffHunk {
+  header: string;
+  old_start: number;
+  old_lines: number;
+  new_start: number;
+  new_lines: number;
+  patch: string;
+  lines: DiffLine[];
+}
+
+export interface DiffResponse {
+  path: string;
+  old_path?: string | null;
+  is_binary: boolean;
+  additions: number;
+  deletions: number;
+  hunks: DiffHunk[];
+}
+
+export interface BlameLine {
+  line_no: number;
+  sha: string;
+  short_sha: string;
+  author: string;
+  date: string;
+  summary?: string;
+  content: string;
+}
+
+export interface BlameResponse {
+  path: string;
+  rev: string;
+  lines: BlameLine[];
+}
+
+export interface ReflogEntry {
+  index: number;
+  sha: string;
+  short_sha: string;
+  selector: string;
+  action: string;
+  message: string;
+  date: string;
+}
+
+export interface ReflogResponse {
+  entries: ReflogEntry[];
+}
+
+export interface ConflictBlock {
+  id: string;
+  start_line: number;
+  end_line: number;
+  ours_label: string;
+  theirs_label: string;
+  ours: string;
+  theirs: string;
+  base?: string | null;
+}
+
+export interface ConflictFileResponse {
+  path: string;
+  full_content: string;
+  blocks: ConflictBlock[];
+}
+
+export interface CommitActionResponse {
+  sha: string;
+  secret_warnings?: SecretFinding[];
+}
+
+export interface SecurityStatusResponse {
+  vault_initialized: boolean;
+  vault_unlocked: boolean;
+  os_keyring_enabled: boolean;
+  auto_lock_at: string | null;
+  entry_count: number;
+  secret_guard_enabled?: boolean;
+  gpg_signing_enabled?: boolean;
+  gpg_key_id?: string | null;
+}
+
+export interface SecretFinding {
+  rule_id: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | string;
+  path?: string;
+  line: number;
+  preview: string;
+  description?: string;
+}
+
+export interface SshKeyItem {
+  name: string;
+  path: string;
+  public_key: string;
+  key_type: string;
+  fingerprint: string;
+}
+
+export interface GpgKeyItem {
+  key_id: string;
+  fingerprint: string;
+  user_id: string;
+  created_at?: string;
+  expires_at?: string | null;
+  secret_available?: boolean;
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  action: string;
+  actor: string;
+  target: string;
+  outcome: string;
+  details: string;
+  prev_hash: string;
+  hash: string;
+}
+
+export interface AuditLogResponse {
+  chain_valid: boolean;
+  entries: AuditEntry[];
+}
+
+export type ProviderKind = 'github' | 'gitlab' | 'bitbucket';
+
+export interface ProviderAccount {
+  id: string;
+  kind: ProviderKind;
+  label: string;
+  username: string;
+  email?: string;
+  avatar_url?: string;
+  host: string;
+  base_url?: string;
+  auth_method: string;
+  scopes?: string[];
+  created_at?: string;
+}
+
+export interface RemoteRepo {
+  id: string;
+  name: string;
+  full_name: string;
+  description?: string;
+  private: boolean;
+  clone_url: string;
+  ssh_url: string;
+  html_url: string;
+  default_branch: string;
+  stars?: number;
+  updated_at?: string;
+  language?: string;
+}
+
+export interface PullRequest {
+  id: string | number;
+  number: number;
+  title: string;
+  body?: string;
+  state: 'open' | 'closed' | 'merged' | 'opened' | string;
+  author: string;
+  source_branch: string;
+  target_branch: string;
+  repo_full_name?: string;
+  html_url: string;
+  created_at: string;
+  ci_status?: 'success' | 'pending' | 'failure' | null;
+  draft?: boolean;
+}
+
+export interface IssueItem {
+  id: string | number;
+  number: number;
+  title: string;
+  state: string;
+  author: string;
+  labels: string[];
+  html_url: string;
+  created_at: string;
+}
+
+export interface CiCheck {
+  id: string | number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url?: string;
+  started_at?: string;
+  completed_at?: string;
+}
+
+export interface DeviceCodeStart {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+export interface DeviceCodePollResult {
+  status: 'pending' | 'slow_down' | 'authorized' | 'expired' | 'error';
+  account?: ProviderAccount;
+  error?: string;
+}
+
+export interface PkceStart {
+  authorize_url: string;
+  state: string;
+  code_verifier?: string;
+  redirect_uri?: string;
+}

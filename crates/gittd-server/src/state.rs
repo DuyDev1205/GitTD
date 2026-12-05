@@ -1,0 +1,275 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::Utc;
+use gittd_core::UndoManager;
+use gittd_providers::{ProviderAccount, ProviderKind, SecretToken};
+use gittd_security::{AuditLog, Vault};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerMode {
+    Desktop,
+    Web,
+}
+
+impl ServerMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ServerMode::Desktop => "desktop",
+            ServerMode::Web => "web",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoSummaryDto {
+    pub path: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_opened: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct StoredAccount {
+    pub metadata: ProviderAccount,
+    pub label: String,
+    pub host: String,
+    pub created_at: String,
+    pub token: SecretToken,
+    pub username_for_git: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PkcePending {
+    pub client_id: String,
+    pub code_verifier: String,
+    pub redirect_uri: String,
+    pub base_url: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct RecentReposFile {
+    recent: Vec<RepoSummaryDto>,
+    active_path: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedAccountMeta {
+    metadata: ProviderAccount,
+    label: String,
+    host: String,
+    created_at: String,
+    username_for_git: String,
+}
+
+pub struct AppState {
+    pub session_token: String,
+    pub mode: ServerMode,
+    pub version: String,
+    pub git_version: String,
+    pub data_dir: PathBuf,
+    pub recent_repos: Mutex<Vec<RepoSummaryDto>>,
+    pub active_repo: Mutex<Option<String>>,
+    pub undo_mgr: UndoManager,
+    pub vault: Mutex<Vault>,
+    pub audit: AuditLog,
+    pub accounts: Mutex<Vec<StoredAccount>>,
+    pub pkce_states: Mutex<HashMap<String, PkcePending>>,
+}
+
+impl AppState {
+    pub async fn new(mode: ServerMode, data_dir: PathBuf, session_token: String) -> Arc<Self> {
+        let _ = fs::create_dir_all(&data_dir);
+        let git_ver = gittd_core::git_version()
+            .await
+            .unwrap_or_else(|_| "unknown".to_string());
+
+        let recent_file = load_recent_repos(&data_dir.join("recent_repos.json"));
+        let vault = Vault::new(data_dir.join("gittd.vault"));
+        let audit = AuditLog::new(data_dir.join("gittd-audit.jsonl"));
+        let accounts = load_persisted_accounts(&data_dir.join("accounts.json"));
+
+        Arc::new(Self {
+            session_token,
+            mode,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            git_version: git_ver,
+            data_dir,
+            recent_repos: Mutex::new(recent_file.recent),
+            active_repo: Mutex::new(recent_file.active_path),
+            undo_mgr: UndoManager::new(),
+            vault: Mutex::new(vault),
+            audit,
+            accounts: Mutex::new(accounts),
+            pkce_states: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn record_audit(&self, action: &str, actor: &str, target: &str, outcome: &str, details: &str) {
+        let _ = self.audit.append(action, actor, target, outcome, details);
+    }
+
+    pub async fn remember_repo(&self, path: String, name: String, branch: Option<String>) {
+        let now = Utc::now().to_rfc3339();
+        let mut recent = self.recent_repos.lock().await;
+        recent.retain(|r| r.path != path);
+        recent.insert(
+            0,
+            RepoSummaryDto {
+                path: path.clone(),
+                name,
+                branch,
+                last_opened: Some(now),
+            },
+        );
+        if recent.len() > 20 {
+            recent.truncate(20);
+        }
+        let mut active = self.active_repo.lock().await;
+        *active = Some(path);
+        save_recent_repos(&self.data_dir.join("recent_repos.json"), &recent, active.as_deref());
+    }
+
+    pub async fn persist_accounts(&self) {
+        let guard = self.accounts.lock().await;
+        let metas: Vec<PersistedAccountMeta> = guard
+            .iter()
+            .map(|a| PersistedAccountMeta {
+                metadata: a.metadata.clone(),
+                label: a.label.clone(),
+                host: a.host.clone(),
+                created_at: a.created_at.clone(),
+                username_for_git: a.username_for_git.clone(),
+            })
+            .collect();
+        if let Ok(json) = serde_json::to_string_pretty(&metas) {
+            let _ = fs::write(self.data_dir.join("accounts.json"), json);
+        }
+    }
+
+    pub async fn resolve_askpass_secret(
+        &self,
+        account_id: Option<&str>,
+        remote_url: Option<&str>,
+    ) -> Option<String> {
+        let accounts = self.accounts.lock().await;
+        if let Some(id) = account_id {
+            if let Some(acc) = accounts.iter().find(|a| a.metadata.id == id) {
+                let raw = acc.token.expose();
+                if !raw.is_empty() {
+                    return Some(raw.to_string());
+                }
+            }
+        }
+        if let Some(url_str) = remote_url {
+            if let Ok(parsed) = gittd_providers::parse_remote_url_with_policy(url_str, true) {
+                let host_lower = parsed.host.to_ascii_lowercase();
+                if let Some(acc) = accounts
+                    .iter()
+                    .find(|a| a.host.eq_ignore_ascii_case(&host_lower) && !a.token.expose().is_empty())
+                {
+                    return Some(acc.token.expose().to_string());
+                }
+            }
+        }
+        None
+    }
+
+    pub async fn try_save_token_to_vault(&self, account_id: &str, token: &str) {
+        let mut vault = self.vault.lock().await;
+        if vault.status().unlocked {
+            let _ = vault.set_secret(&format!("provider:{account_id}"), token);
+        }
+    }
+
+    pub async fn hydrate_tokens_from_vault(&self) {
+        let mut vault = self.vault.lock().await;
+        if !vault.status().unlocked {
+            return;
+        }
+        let mut accounts = self.accounts.lock().await;
+        for acc in accounts.iter_mut() {
+            if acc.token.expose().is_empty() {
+                if let Ok(Some(secret)) = vault.get_secret(&format!("provider:{}", acc.metadata.id)) {
+                    acc.token = SecretToken::new(secret.expose_secret().to_string());
+                }
+            }
+        }
+    }
+}
+
+pub fn default_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local).join("GitTD");
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        return PathBuf::from(home).join(".gittd");
+    }
+    std::env::temp_dir().join("gittd")
+}
+
+/// Generate a 256-bit CSPRNG ephemeral session token (64 lowercase hex characters).
+pub fn generate_session_token() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+pub fn provider_host_from_base(base_url: &str, kind: ProviderKind) -> String {
+    if let Ok(parsed) = url::Url::parse(base_url) {
+        if let Some(host) = parsed.host_str() {
+            return host.to_string();
+        }
+    }
+    match kind {
+        ProviderKind::GitHub => "github.com".to_string(),
+        ProviderKind::GitLab => "gitlab.com".to_string(),
+        ProviderKind::Bitbucket => "bitbucket.org".to_string(),
+    }
+}
+
+fn load_recent_repos(path: &Path) -> RecentReposFile {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<RecentReposFile>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_recent_repos(path: &Path, recent: &[RepoSummaryDto], active_path: Option<&str>) {
+    let data = RecentReposFile {
+        recent: recent.to_vec(),
+        active_path: active_path.map(ToString::to_string),
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&data) {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn load_persisted_accounts(path: &Path) -> Vec<StoredAccount> {
+    let metas: Vec<PersistedAccountMeta> = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    metas
+        .into_iter()
+        .map(|m| StoredAccount {
+            metadata: m.metadata,
+            label: m.label,
+            host: m.host,
+            created_at: m.created_at,
+            token: SecretToken::new(""),
+            username_for_git: m.username_for_git,
+        })
+        .collect()
+}

@@ -1,0 +1,566 @@
+use gittd_core::{
+    add_remote, browse_directory, checkout_branch, cherry_pick, clone_repo, commit_changes,
+    compute_layout, create_branch, create_tag, delete_branch, delete_tag, discard,
+    ensure_within_repo, fetch, get_blame, get_commit_detail, get_diff, get_file_conflicts,
+    get_graph, get_reflog, get_refs, get_status, git_version, init_repo, merge, open_repo,
+    parse_conflicts, parse_diff_output, parse_porcelain_v2_z, pull, push, rebase, redo,
+    remove_remote, rename_branch, reset, resolve_conflict, revert, run_git_raw, stage,
+    stash_apply, stash_drop, stash_save, undo, unstage, validate_arg_safe, validate_ref_name,
+    validate_remote_url, EdgeType, GitError, GpgStatus, LayoutInput, RepoState, ResetMode,
+    UndoManager,
+};
+use std::collections::HashMap;
+use std::path::Path;
+use tempfile::TempDir;
+
+async fn setup_repo_with_user(dir: &Path) {
+    init_repo(dir, Some("main")).await.expect("init_repo");
+    run_git_raw(Some(dir), &["config", "user.name", "Git TD Test"], None, None)
+        .await
+        .expect("set user.name");
+    run_git_raw(Some(dir), &["config", "user.email", "test@gittd.dev"], None, None)
+        .await
+        .expect("set user.email");
+}
+
+#[tokio::test]
+async fn test_git_version_and_browse() {
+    let ver = git_version().await.expect("git_version");
+    assert!(!ver.is_empty());
+
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("my-repo");
+    setup_repo_with_user(&repo_dir).await;
+
+    let plain_dir = tmp.path().join("plain-folder");
+    std::fs::create_dir_all(&plain_dir).unwrap();
+
+    let browse = browse_directory(Some(tmp.path())).await.expect("browse");
+    assert!(browse.entries.iter().any(|e| e.name == "my-repo" && e.is_dir && e.is_git_repo));
+    assert!(browse.entries.iter().any(|e| e.name == "plain-folder" && e.is_dir && !e.is_git_repo));
+}
+
+#[tokio::test]
+async fn test_branching_merging_tags_stashes_blame_reflog_and_graph() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    setup_repo_with_user(&repo).await;
+
+    // Initial empty repo graph should succeed cleanly
+    let empty_graph = get_graph(&repo, 50, 0, None, None).await.expect("empty graph");
+    assert!(empty_graph.nodes.is_empty());
+    assert_eq!(empty_graph.head_branch.as_deref(), Some("main"));
+
+    // Commit 1 on main
+    std::fs::write(repo.join("README.md"), "# Git TD\nLine 2\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    let c1 = commit_changes(&repo, "feat: initial commit", Some("Body text"), false, Some(false), None)
+        .await
+        .unwrap();
+
+    // Branch feature/auth
+    create_branch(&repo, "feature/auth", None, true, None).await.unwrap();
+    std::fs::write(repo.join("auth.rs"), "pub fn verify() -> bool {\n    true\n}\n").unwrap();
+    stage(&repo, Some(&["auth.rs".to_string()]), false, None).await.unwrap();
+    let c2 = commit_changes(&repo, "feat: add auth module", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    // Back to main, make a parallel commit, then merge --no-ff
+    checkout_branch(&repo, "main", None, None).await.unwrap();
+    std::fs::write(repo.join("README.md"), "# Git TD\nLine 2\nMain update\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    let _c3 = commit_changes(&repo, "docs: update readme", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    merge(&repo, Some("feature/auth"), true, false, false).await.unwrap();
+    create_tag(&repo, "v0.1.0", None, Some("First release")).await.unwrap();
+
+    // Test stash save / apply / drop
+    std::fs::write(repo.join("README.md"), "# Git TD\nStashed change\n").unwrap();
+    stash_save(&repo, Some("wip stash"), false, None).await.unwrap();
+    let refs = get_refs(&repo).await.unwrap();
+    assert_eq!(refs.stashes.len(), 1);
+    assert!(refs.tags.iter().any(|t| t.name == "v0.1.0" && t.is_annotated));
+    assert!(refs.local_branches.iter().any(|b| b.name == "main" && b.is_head));
+    assert!(refs.local_branches.iter().any(|b| b.name == "feature/auth"));
+    stash_apply(&repo, 0, false).await.unwrap();
+    stash_drop(&repo, 0).await.unwrap();
+    discard(&repo, &["README.md".to_string()], false).await.unwrap();
+
+    // Verify graph + swimlane edges + search
+    let graph = get_graph(&repo, 100, 0, None, None).await.unwrap();
+    assert_eq!(graph.nodes.len(), 4);
+    assert!(graph.max_lanes >= 2);
+    assert_eq!(graph.head_branch.as_deref(), Some("main"));
+    assert_eq!(graph.repo_state, RepoState::Clean);
+
+    // Every edge whose `to_sha` is in the graph must match the target node's `lane`.
+    let lane_by_sha: HashMap<&str, usize> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.sha.as_str(), n.lane))
+        .collect();
+    for node in &graph.nodes {
+        for edge in &node.edges {
+            if let Some(&target_lane) = lane_by_sha.get(edge.to_sha.as_str()) {
+                assert_eq!(edge.to_lane, target_lane, "edge to_lane mismatch for {}", edge.to_sha);
+            }
+        }
+    }
+
+    // Search graph
+    let filtered = get_graph(&repo, 100, 0, Some("auth"), None).await.unwrap();
+    assert!(filtered.nodes.iter().any(|n| n.sha == c2.sha));
+
+    // Commit detail, blame, reflog
+    let detail = get_commit_detail(&repo, &c2.sha).await.unwrap();
+    assert_eq!(detail.files.len(), 1);
+    assert_eq!(detail.files[0].path, "auth.rs");
+    assert_eq!(detail.files[0].additions, 3);
+
+    let blame = get_blame(&repo, "auth.rs", Some("HEAD")).await.unwrap();
+    assert_eq!(blame.lines.len(), 3);
+    assert_eq!(blame.lines[0].author, "Git TD Test");
+
+    let reflog = get_reflog(&repo, 20).await.unwrap();
+    assert!(!reflog.is_empty());
+
+    // Delete tag and branch
+    delete_tag(&repo, "v0.1.0").await.unwrap();
+    delete_branch(&repo, "feature/auth", false, None, None).await.unwrap();
+
+    // Revert and reset
+    let head_before = open_repo(&repo).await.unwrap().head_sha.unwrap();
+    revert(&repo, Some(&c2.sha), false, false).await.unwrap();
+    reset(&repo, &head_before, ResetMode::Hard, None).await.unwrap();
+    assert_eq!(open_repo(&repo).await.unwrap().head_sha.as_deref(), Some(head_before.as_str()));
+    let _ = c1;
+}
+
+#[test]
+fn test_swimlane_layout_complex_dag_octopus_and_orphans() {
+    // Construct a complex DAG:
+    // M (merge octopus of A, B, C)
+    // A -> R1
+    // B -> R1
+    // C -> R2 (orphan branch merged in!)
+    // R1 (root 1)
+    // R2 (root 2)
+    let commits = vec![
+        LayoutInput {
+            sha: "M".into(),
+            parents: vec!["A".into(), "B".into(), "C".into()],
+        },
+        LayoutInput {
+            sha: "A".into(),
+            parents: vec!["R1".into()],
+        },
+        LayoutInput {
+            sha: "B".into(),
+            parents: vec!["R1".into()],
+        },
+        LayoutInput {
+            sha: "C".into(),
+            parents: vec!["R2".into()],
+        },
+        LayoutInput {
+            sha: "R1".into(),
+            parents: vec![],
+        },
+        LayoutInput {
+            sha: "R2".into(),
+            parents: vec![],
+        },
+    ];
+
+    let result = compute_layout(&commits);
+    assert_eq!(result.nodes.len(), 6);
+    assert_eq!(result.max_lanes, 3);
+
+    // M should have 1 straight edge + 2 merge edges
+    assert_eq!(result.nodes[0].lane, 0);
+    assert_eq!(result.nodes[0].edges.len(), 3);
+    assert_eq!(result.nodes[0].edges[0].edge_type, EdgeType::Straight);
+    assert_eq!(result.nodes[0].edges[1].edge_type, EdgeType::Merge);
+    assert_eq!(result.nodes[0].edges[2].edge_type, EdgeType::Merge);
+
+    // B converges into R1 (already expected on lane 0 by A) via a Branch edge!
+    assert_eq!(result.nodes[2].edges[0].edge_type, EdgeType::Branch);
+    assert_eq!(result.nodes[2].edges[0].to_lane, result.nodes[4].lane);
+
+    // Verify all edges point to exact target node lane
+    let mut map = HashMap::new();
+    for (c, n) in commits.iter().zip(result.nodes.iter()) {
+        map.insert(c.sha.as_str(), n.lane);
+    }
+    for node in &result.nodes {
+        for edge in &node.edges {
+            assert_eq!(edge.to_lane, map[edge.to_sha.as_str()]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_diff_hunk_parsing_and_patch_staging() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("diff-repo");
+    setup_repo_with_user(&repo).await;
+
+    // Create a 20-line file so edits at top and bottom produce 2 separate hunks
+    let mut lines: Vec<String> = (1..=20).map(|i| format!("line {i}")).collect();
+    std::fs::write(repo.join("app.txt"), lines.join("\n") + "\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    commit_changes(&repo, "init app.txt", None, false, Some(false), None).await.unwrap();
+
+    // Modify line 1 and line 20
+    lines[0] = "line 1 modified".to_string();
+    lines[19] = "line 20 modified".to_string();
+    std::fs::write(repo.join("app.txt"), lines.join("\n") + "\n").unwrap();
+
+    let diff = get_diff(&repo, Some("app.txt"), false, None).await.unwrap();
+    assert_eq!(diff.path, "app.txt");
+    assert!(!diff.is_binary);
+    assert_eq!(diff.additions, 2);
+    assert_eq!(diff.deletions, 2);
+    assert_eq!(diff.hunks.len(), 2);
+
+    // Stage ONLY the first hunk via `hunk.patch`!
+    stage(&repo, None, false, Some(&diff.hunks[0].patch))
+        .await
+        .expect("stage single hunk");
+
+    let staged_diff = get_diff(&repo, Some("app.txt"), true, None).await.unwrap();
+    assert_eq!(staged_diff.hunks.len(), 1);
+    assert_eq!(staged_diff.additions, 1);
+
+    let unstaged_diff = get_diff(&repo, Some("app.txt"), false, None).await.unwrap();
+    assert_eq!(unstaged_diff.hunks.len(), 1);
+    assert_eq!(unstaged_diff.additions, 1);
+
+    // Unstage that hunk via `patch`
+    unstage(&repo, None, false, Some(&staged_diff.hunks[0].patch))
+        .await
+        .expect("unstage single hunk");
+    let staged_after = get_diff(&repo, Some("app.txt"), true, None).await.unwrap();
+    assert!(staged_after.hunks.is_empty());
+
+    // Untracked file diff synthesis
+    std::fs::write(repo.join("new_file.txt"), "hello\nworld\n").unwrap();
+    let untracked_diff = get_diff(&repo, Some("new_file.txt"), false, None).await.unwrap();
+    assert_eq!(untracked_diff.additions, 2);
+    assert_eq!(untracked_diff.hunks.len(), 1);
+
+    // Multi-file raw diff parsing unit check (binary + rename)
+    let raw = "\
+diff --git a/old.txt b/new.txt
+similarity index 90%
+rename from old.txt
+rename to new.txt
+--- a/old.txt
++++ b/new.txt
+@@ -1,2 +1,2 @@
+ keep
+-old
++new
+diff --git a/img.png b/img.png
+Binary files a/img.png and b/img.png differ
+";
+    let parsed = parse_diff_output(raw);
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].old_path.as_deref(), Some("old.txt"));
+    assert_eq!(parsed[0].path, "new.txt");
+    assert_eq!(parsed[0].additions, 1);
+    assert_eq!(parsed[0].deletions, 1);
+    assert!(parsed[1].is_binary);
+}
+
+#[tokio::test]
+async fn test_three_way_conflict_parser_and_real_merge_resolution() {
+    // Unit test diff3 3-way marker parsing
+    let sample = "top\n<<<<<<< HEAD\nours line\n||||||| merged common ancestors\nbase line\n=======\ntheirs line\n>>>>>>> feature\nbottom\n";
+    let parsed = parse_conflicts("conflict.txt", sample);
+    assert_eq!(parsed.conflicts.len(), 1);
+    let blk = &parsed.conflicts[0];
+    assert_eq!(blk.id, 0);
+    assert_eq!(blk.start_line, 2);
+    assert_eq!(blk.end_line, 8);
+    assert_eq!(blk.ours_label, "HEAD");
+    assert_eq!(blk.theirs_label, "feature");
+    assert_eq!(blk.ours, "ours line");
+    assert_eq!(blk.base.as_deref(), Some("base line"));
+    assert_eq!(blk.theirs, "theirs line");
+
+    // Integration test with real git merge conflict
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("conflict-repo");
+    setup_repo_with_user(&repo).await;
+
+    std::fs::write(repo.join("shared.txt"), "base\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    commit_changes(&repo, "base", None, false, Some(false), None).await.unwrap();
+
+    create_branch(&repo, "side", None, true, None).await.unwrap();
+    std::fs::write(repo.join("shared.txt"), "theirs\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    commit_changes(&repo, "side change", None, false, Some(false), None).await.unwrap();
+
+    checkout_branch(&repo, "main", None, None).await.unwrap();
+    std::fs::write(repo.join("shared.txt"), "ours\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    commit_changes(&repo, "main change", None, false, Some(false), None).await.unwrap();
+
+    // Merge must fail with conflict
+    let merge_res = merge(&repo, Some("side"), false, false, false).await;
+    assert!(merge_res.is_err());
+
+    let status = get_status(&repo).await.unwrap();
+    assert_eq!(status.repo_state, RepoState::Merging);
+    assert_eq!(status.conflicted.len(), 1);
+    assert_eq!(status.conflicted[0].path, "shared.txt");
+
+    let conflicts = get_file_conflicts(&repo, "shared.txt").await.unwrap();
+    assert_eq!(conflicts.conflicts.len(), 1);
+    assert_eq!(conflicts.conflicts[0].ours, "ours");
+    assert_eq!(conflicts.conflicts[0].theirs, "theirs");
+
+    // Path traversal during resolution MUST fail
+    let traversal = resolve_conflict(&repo, "../escape.txt", "bad", false).await;
+    assert!(matches!(traversal, Err(GitError::PathTraversal(_))));
+
+    // Safe resolution + stage
+    resolve_conflict(&repo, "shared.txt", "ours + theirs\n", true)
+        .await
+        .unwrap();
+
+    let status_after = get_status(&repo).await.unwrap();
+    assert!(status_after.conflicted.is_empty());
+    assert_eq!(status_after.staged.len(), 1);
+
+    commit_changes(&repo, "resolve merge conflict", None, false, Some(false), None)
+        .await
+        .unwrap();
+    assert_eq!(get_status(&repo).await.unwrap().repo_state, RepoState::Clean);
+}
+
+#[test]
+fn test_gpg_and_porcelain_v2_status_parsing() {
+    assert_eq!(GpgStatus::from_git_code("G"), GpgStatus::Good);
+    assert_eq!(GpgStatus::from_git_code("B"), GpgStatus::Bad);
+    assert_eq!(GpgStatus::from_git_code("U"), GpgStatus::Untrusted);
+    assert_eq!(GpgStatus::from_git_code("X"), GpgStatus::Expired);
+    assert_eq!(GpgStatus::from_git_code("Y"), GpgStatus::ExpiredKey);
+    assert_eq!(GpgStatus::from_git_code("R"), GpgStatus::Revoked);
+    assert_eq!(GpgStatus::from_git_code("E"), GpgStatus::Error);
+    assert_eq!(GpgStatus::from_git_code("N"), GpgStatus::NoKey);
+    assert_eq!(GpgStatus::from_git_code(""), GpgStatus::None);
+
+    let porcelain = b"# branch.oid abcdef1234567890\0\
+# branch.head main\0\
+# branch.upstream origin/main\0\
+# branch.ab +3 -1\0\
+1 MM N... 100644 100644 100644 aaa bbb src/lib.rs\0\
+2 R. N... 100644 100644 100644 aaa bbb R100 new name.rs\0old name.rs\0\
+u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.rs\0\
+? untracked file.txt\0";
+
+    let status = parse_porcelain_v2_z(porcelain, RepoState::Merging);
+    assert_eq!(status.branch.as_deref(), Some("main"));
+    assert_eq!(status.upstream.as_deref(), Some("origin/main"));
+    assert_eq!(status.ahead, 3);
+    assert_eq!(status.behind, 1);
+    assert_eq!(status.repo_state, RepoState::Merging);
+    assert_eq!(status.staged.len(), 2);
+    assert_eq!(status.staged[1].old_path.as_deref(), Some("old name.rs"));
+    assert_eq!(status.staged[1].path, "new name.rs");
+    assert_eq!(status.unstaged.len(), 1);
+    assert_eq!(status.conflicted.len(), 1);
+    assert_eq!(status.untracked.len(), 1);
+}
+
+#[tokio::test]
+async fn test_argument_injection_and_path_traversal_rejection() {
+    // Flag injection checks
+    assert!(matches!(
+        validate_arg_safe("--upload-pack=evil", "ref"),
+        Err(GitError::ArgumentInjection { .. })
+    ));
+    assert!(matches!(
+        validate_arg_safe("-c", "path"),
+        Err(GitError::ArgumentInjection { .. })
+    ));
+    assert!(matches!(
+        validate_arg_safe("bad\0arg", "path"),
+        Err(GitError::ArgumentInjection { .. })
+    ));
+    assert!(validate_ref_name("feature/ok-1", "branch").is_ok());
+    assert!(validate_ref_name("-bad", "branch").is_err());
+    assert!(validate_ref_name("bad..ref", "branch").is_err());
+
+    assert!(validate_remote_url("ext::sh -c evil").is_err());
+    assert!(validate_remote_url("fd::3").is_err());
+    assert!(validate_remote_url("--upload-pack=evil").is_err());
+    assert!(validate_remote_url("https://github.com/org/repo.git").is_ok());
+
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("sec-repo");
+    setup_repo_with_user(&repo).await;
+
+    // Non-repo rejection
+    let non_repo = tmp.path().join("not-git");
+    std::fs::create_dir_all(&non_repo).unwrap();
+    assert!(matches!(open_repo(&non_repo).await, Err(GitError::NotARepo(_))));
+
+    // Path traversal & .git protection
+    assert!(matches!(
+        ensure_within_repo(&repo, "../outside.txt"),
+        Err(GitError::PathTraversal(_))
+    ));
+    assert!(matches!(
+        ensure_within_repo(&repo, ".git/config"),
+        Err(GitError::PathTraversal(_))
+    ));
+
+    // Operation-level injection rejections
+    assert!(checkout_branch(&repo, "--orphan", None, None).await.is_err());
+    assert!(stage(&repo, Some(&["-A".to_string()]), false, None).await.is_err());
+    assert!(add_remote(&repo, "origin", "ext::touch pwned").await.is_err());
+    assert!(clone_repo("--upload-pack=evil", &tmp.path().join("dst"), None, None)
+        .await
+        .is_err());
+
+    // Valid remote add/remove
+    add_remote(&repo, "origin", "https://github.com/example/repo.git")
+        .await
+        .unwrap();
+    remove_remote(&repo, "origin").await.unwrap();
+}
+
+#[tokio::test]
+async fn test_undo_redo_and_clone_with_askpass_env() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("undo-repo");
+    setup_repo_with_user(&repo).await;
+
+    let mgr = UndoManager::new();
+
+    // Commit 1
+    std::fs::write(repo.join("f.txt"), "v1\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    let c1 = commit_changes(&repo, "c1", None, false, Some(false), Some(&mgr))
+        .await
+        .unwrap();
+
+    // Commit 2
+    std::fs::write(repo.join("f.txt"), "v2\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    let c2 = commit_changes(&repo, "c2", None, false, Some(false), Some(&mgr))
+        .await
+        .unwrap();
+
+    // Undo Commit 2 -> HEAD returns to c1
+    let u1 = undo(&repo, &mgr).await.unwrap();
+    assert_eq!(u1.head_sha.as_deref(), Some(c1.sha.as_str()));
+    assert!(u1.can_redo);
+
+    // Redo Commit 2 -> HEAD returns to c2
+    let r1 = redo(&repo, &mgr).await.unwrap();
+    assert_eq!(r1.head_sha.as_deref(), Some(c2.sha.as_str()));
+
+    // Branch create + undo + redo
+    create_branch(&repo, "topic", None, true, Some(&mgr)).await.unwrap();
+    assert_eq!(open_repo(&repo).await.unwrap().head_branch.as_deref(), Some("topic"));
+
+    undo(&repo, &mgr).await.unwrap();
+    assert_eq!(open_repo(&repo).await.unwrap().head_branch.as_deref(), Some("main"));
+
+    redo(&repo, &mgr).await.unwrap();
+    assert_eq!(open_repo(&repo).await.unwrap().head_branch.as_deref(), Some("topic"));
+
+    // Clone local repo with ephemeral env map
+    let cloned = tmp.path().join("cloned");
+    let mut env_map = HashMap::new();
+    env_map.insert("GITTD_ASKPASS_SECRET".to_string(), "ephemeral-secret".to_string());
+    let cloned_info = clone_repo(
+        &repo.to_string_lossy(),
+        &cloned,
+        Some(1),
+        Some(&env_map),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cloned_info.head_branch.as_deref(), Some("topic"));
+}
+
+#[tokio::test]
+async fn test_rebase_cherry_pick_rename_and_remote_fetch_pull_push() {
+    let tmp = TempDir::new().unwrap();
+    let bare = tmp.path().join("remote.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    run_git_raw(Some(&bare), &["init", "--bare", "-b", "main"], None, None)
+        .await
+        .unwrap();
+
+    let repo_a = tmp.path().join("repo-a");
+    setup_repo_with_user(&repo_a).await;
+    add_remote(&repo_a, "origin", &bare.to_string_lossy()).await.unwrap();
+
+    std::fs::write(repo_a.join("base.txt"), "v1\n").unwrap();
+    stage(&repo_a, None, true, None).await.unwrap();
+    let c1 = commit_changes(&repo_a, "base", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    push(&repo_a, Some("origin"), Some("main"), false, true, false, None)
+        .await
+        .unwrap();
+
+    // Create branch, commit, cherry-pick, rename, rebase
+    create_branch(&repo_a, "feat-old", None, true, None).await.unwrap();
+    std::fs::write(repo_a.join("feat.txt"), "feature\n").unwrap();
+    stage(&repo_a, None, true, None).await.unwrap();
+    let feat_commit = commit_changes(&repo_a, "feat: work", None, false, Some(false), None)
+        .await
+        .unwrap();
+    rename_branch(&repo_a, Some("feat-old"), "feat-new").await.unwrap();
+
+    checkout_branch(&repo_a, "main", None, None).await.unwrap();
+    std::fs::write(repo_a.join("main.txt"), "main\n").unwrap();
+    stage(&repo_a, None, true, None).await.unwrap();
+    commit_changes(&repo_a, "main: update", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    // Rebase feat-new onto main
+    checkout_branch(&repo_a, "feat-new", None, None).await.unwrap();
+    rebase(&repo_a, Some("main"), false, false).await.unwrap();
+
+    // Cherry-pick feat_commit onto a separate branch from c1
+    create_branch(&repo_a, "cp-branch", Some(&c1.sha), true, None)
+        .await
+        .unwrap();
+    cherry_pick(&repo_a, Some(&feat_commit.sha), false, false)
+        .await
+        .unwrap();
+    assert!(repo_a.join("feat.txt").exists());
+
+    // Push main and fetch/pull from cloned repo_b
+    checkout_branch(&repo_a, "main", None, None).await.unwrap();
+    push(&repo_a, Some("origin"), Some("main"), false, false, false, None)
+        .await
+        .unwrap();
+
+    let repo_b = tmp.path().join("repo-b");
+    clone_repo(&bare.to_string_lossy(), &repo_b, None, None).await.unwrap();
+    fetch(&repo_b, Some("origin"), true, false, None).await.unwrap();
+    pull(&repo_b, Some("origin"), Some("main"), false, None).await.unwrap();
+    assert!(repo_b.join("main.txt").exists());
+
+    // Verify JSON serialization matches REST API contract
+    let graph = get_graph(&repo_a, 50, 0, None, None).await.unwrap();
+    let json = serde_json::to_value(&graph).unwrap();
+    assert!(json.get("nodes").is_some());
+    assert!(json.get("max_lanes").is_some());
+    assert_eq!(json["repo_state"], "clean");
+}

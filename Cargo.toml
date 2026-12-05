@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gittd-core",
+    "crates/gittd-security",
+    "crates/gittd-providers",
+    "crates/gittd-server",
+]
+exclude = ["src-tauri"]

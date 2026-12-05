@@ -1,0 +1,702 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { api, ApiError } from './api/client';
+import { CommitGraph } from './components/CommitGraph';
+import { ConflictResolver } from './components/ConflictResolver';
+import { DiffViewer } from './components/DiffViewer';
+import { IntegrationsHub } from './components/IntegrationsHub';
+import { LeftSidebar } from './components/LeftSidebar';
+import {
+  CommandPaletteModal,
+  InputPromptModal,
+  ReflogModal,
+  RepoManagerModal,
+  type CommandItem,
+} from './components/Modals';
+import { RightInspector } from './components/RightInspector';
+import { SecurityCenter } from './components/SecurityCenter';
+import { TopBar } from './components/TopBar';
+import type {
+  AppMode,
+  CommitDetailResponse,
+  GraphResponse,
+  HealthResponse,
+  ProviderAccount,
+  PullRequest,
+  RefsResponse,
+  RepoSummary,
+  SecretFinding,
+  SecurityStatusResponse,
+  SshKeyItem,
+  StatusResponse,
+  ThemeName,
+} from './types/api';
+
+const THEMES: ThemeName[] = ['kraken-dark', 'midnight-oled', 'crisp-light'];
+
+export function App() {
+  const [booting, setBooting] = useState(true);
+  const [mode, setMode] = useState<AppMode>('demo');
+  const [serverAvailable, setServerAvailable] = useState(false);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+
+  const [theme, setTheme] = useState<ThemeName>(() => {
+    const saved = localStorage.getItem('gittd_theme') as ThemeName | null;
+    return saved && THEMES.includes(saved) ? saved : 'kraken-dark';
+  });
+
+  // Resizable Pane Widths
+  const [sidebarWidth, setSidebarWidth] = useState(258);
+  const [inspectorWidth, setInspectorWidth] = useState(400);
+  const draggingRef = useRef<'left' | 'right' | null>(null);
+
+  // Core Git State
+  const [repos, setRepos] = useState<RepoSummary[]>([]);
+  const [activeRepo, setActiveRepo] = useState<string | null>(null);
+  const [graph, setGraph] = useState<GraphResponse | null>(null);
+  const [graphLimit, setGraphLimit] = useState(300);
+  const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [refs, setRefs] = useState<RefsResponse | null>(null);
+  const [search, setSearch] = useState('');
+  const [branchFilter, setBranchFilter] = useState<string | null>(null);
+
+  // Inspector State
+  const [inspectorMode, setInspectorMode] = useState<'wip' | 'commit'>('wip');
+  const [selectedSha, setSelectedSha] = useState<string | null>(null);
+  const [commitDetail, setCommitDetail] = useState<CommitDetailResponse | null>(null);
+
+  // Security & Providers State
+  const [securityStatus, setSecurityStatus] = useState<SecurityStatusResponse | null>(null);
+  const [secretFindings, setSecretFindings] = useState<SecretFinding[]>([]);
+  const [sshKeys, setSshKeys] = useState<SshKeyItem[]>([]);
+  const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
+  const [pullRequests, setPullRequests] = useState<PullRequest[]>([]);
+
+  // Modals & Overlays
+  const [diffTarget, setDiffTarget] = useState<{ path: string; staged: boolean; commit?: string } | null>(null);
+  const [conflictPath, setConflictPath] = useState<string | null>(null);
+  const [showRepoModal, setShowRepoModal] = useState(false);
+  const [clonePrefill, setClonePrefill] = useState<{ url: string; accountId?: string; name?: string } | null>(null);
+  const [integrationsTab, setIntegrationsTab] = useState<'accounts' | 'repos' | 'pulls' | 'ci' | null>(null);
+  const [showSecurity, setShowSecurity] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showReflog, setShowReflog] = useState(false);
+  const [promptModal, setPromptModal] = useState<{
+    title: string;
+    placeholder: string;
+    confirmLabel: string;
+    defaultValue?: string;
+    onConfirm: (val: string) => void;
+  } | null>(null);
+
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ kind: 'success' | 'error' | 'info'; message: string } | null>(null);
+
+  const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
+    setToast({ kind, message });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 4500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Apply Theme
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('gittd_theme', theme);
+  }, [theme]);
+
+  // Drag resize handlers
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!draggingRef.current) return;
+      if (draggingRef.current === 'left') {
+        setSidebarWidth(Math.max(190, Math.min(420, e.clientX)));
+      } else {
+        setInspectorWidth(Math.max(290, Math.min(580, window.innerWidth - e.clientX)));
+      }
+    };
+    const onUp = () => {
+      draggingRef.current = null;
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
+  // Global keyboard shortcuts (Ctrl+K, Escape)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+      } else if (e.key === 'Escape') {
+        setShowCommandPalette(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const refreshGlobal = useCallback(async () => {
+    const [sec, accs, keys] = await Promise.all([
+      api.getSecurityStatus().catch(() => null),
+      api.listAccounts().catch(() => []),
+      api.listSshKeys().catch(() => []),
+    ]);
+    if (sec) setSecurityStatus(sec);
+    setAccounts(accs);
+    setSshKeys(keys);
+
+    if (accs[0]) {
+      api
+        .listPullRequests(accs[0].id, 'DuyDev1205/GitTD')
+        .then(setPullRequests)
+        .catch(() => {});
+    } else {
+      setPullRequests([]);
+    }
+  }, []);
+
+  const refreshRepoData = useCallback(
+    async (repoPath: string, opts: { searchVal?: string; branchVal?: string | null; limitVal?: number } = {}) => {
+      const sVal = opts.searchVal !== undefined ? opts.searchVal : search;
+      const bVal = opts.branchVal !== undefined ? opts.branchVal : branchFilter;
+      const lVal = opts.limitVal !== undefined ? opts.limitVal : graphLimit;
+
+      const [g, st, rf, secrets] = await Promise.all([
+        api.getGraph(repoPath, { limit: lVal, skip: 0, search: sVal || undefined, branch: bVal || undefined }),
+        api.getStatus(repoPath),
+        api.getRefs(repoPath),
+        api.scanStaged(repoPath).catch(() => []),
+      ]);
+      setGraph(g);
+      setStatus(st);
+      setRefs(rf);
+      setSecretFindings(secrets);
+
+      const hasWip =
+        st.staged.length + st.unstaged.length + st.untracked.length + st.conflicted.length > 0;
+      if (!hasWip && g.nodes[0] && inspectorMode === 'wip' && !selectedSha) {
+        setInspectorMode('commit');
+        setSelectedSha(g.nodes[0].sha);
+        const detail = await api.getCommitDetail(repoPath, g.nodes[0].sha).catch(() => null);
+        if (detail) setCommitDetail(detail);
+      }
+    },
+    [search, branchFilter, graphLimit, inspectorMode, selectedSha],
+  );
+
+  const loadAllReposAndActive = useCallback(async () => {
+    const r = await api.listRepos();
+    setRepos(r.recent);
+    const target = r.active_path || r.recent[0]?.path || null;
+    setActiveRepo(target);
+    if (target) {
+      await refreshRepoData(target);
+    } else {
+      setShowRepoModal(true);
+    }
+  }, [refreshRepoData]);
+
+  // Initial Bootstrap
+  useEffect(() => {
+    (async () => {
+      try {
+        const boot = await api.bootstrap();
+        setMode(boot.mode);
+        setServerAvailable(api.isServerAvailable());
+        setHealth(boot.health);
+        await refreshGlobal();
+        await loadAllReposAndActive();
+      } finally {
+        setBooting(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-query graph when search / branchFilter changes
+  useEffect(() => {
+    if (!activeRepo || booting) return;
+    const timer = setTimeout(() => {
+      refreshRepoData(activeRepo, { searchVal: search, branchVal: branchFilter }).catch(() => {});
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [activeRepo, search, branchFilter, booting, refreshRepoData]);
+
+  const runGitAction = async (actionName: string, fn: () => Promise<void>, okMessage?: string) => {
+    if (!activeRepo) return;
+    setBusyAction(actionName);
+    try {
+      await fn();
+      await refreshRepoData(activeRepo);
+      if (okMessage) notify('success', okMessage);
+    } catch (e) {
+      if (e instanceof ApiError && e.secret_warnings?.length) {
+        setSecretFindings(e.secret_warnings);
+      }
+      notify('error', e instanceof Error ? e.message : `${actionName} failed`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSelectCommit = async (sha: string) => {
+    if (!activeRepo) return;
+    setInspectorMode('commit');
+    setSelectedSha(sha);
+    try {
+      const detail = await api.getCommitDetail(activeRepo, sha);
+      setCommitDetail(detail);
+    } catch (e) {
+      notify('error', e instanceof Error ? e.message : 'Failed to load commit');
+    }
+  };
+
+  const handleToggleDemoMode = async () => {
+    if (mode === 'demo') {
+      if (!serverAvailable) {
+        notify('info', 'Running in Standalone Web Demo Mode (start gittd-server for local repos).');
+        return;
+      }
+      api.switchToServerMode();
+      setMode(api.getMode());
+    } else {
+      api.switchToDemoMode();
+      setMode('demo');
+    }
+    setSelectedSha(null);
+    setInspectorMode('wip');
+    await refreshGlobal();
+    await loadAllReposAndActive();
+  };
+
+  const cycleTheme = () => {
+    const idx = THEMES.indexOf(theme);
+    const next = THEMES[(idx + 1) % THEMES.length];
+    setTheme(next);
+  };
+
+  const commandList: CommandItem[] = useMemo(
+    () => [
+      {
+        id: 'open-repo',
+        label: 'Open / Init / Clone Repository',
+        category: 'Repository',
+        run: () => setShowRepoModal(true),
+      },
+      {
+        id: 'fetch',
+        label: 'Git Fetch All Remotes',
+        category: 'Remote',
+        run: () => runGitAction('fetch', () => api.remoteFetch(activeRepo!), 'Fetched remotes'),
+      },
+      {
+        id: 'pull',
+        label: 'Git Pull Current Branch',
+        category: 'Remote',
+        run: () => runGitAction('pull', () => api.remotePull(activeRepo!), 'Pulled latest changes'),
+      },
+      {
+        id: 'push',
+        label: 'Git Push Current Branch',
+        category: 'Remote',
+        run: () => runGitAction('push', () => api.remotePush(activeRepo!), 'Pushed to remote'),
+      },
+      {
+        id: 'branch',
+        label: 'Create New Branch...',
+        category: 'Branch',
+        run: () =>
+          setPromptModal({
+            title: 'Create New Branch',
+            placeholder: 'feat/my-new-feature',
+            confirmLabel: 'Create & Checkout',
+            onConfirm: (name) =>
+              runGitAction('branch', () => api.createBranch(activeRepo!, name, undefined, true), `Checked out ${name}`),
+          }),
+      },
+      {
+        id: 'integrations',
+        label: 'Open Integrations Hub (GitHub / GitLab / PRs)',
+        category: 'Hubs',
+        run: () => setIntegrationsTab('accounts'),
+      },
+      {
+        id: 'security',
+        label: 'Open Security Center (Vault / SSH / GPG / Secret Guard)',
+        category: 'Security',
+        run: () => setShowSecurity(true),
+      },
+      {
+        id: 'reflog',
+        label: 'Open Git Reflog',
+        category: 'History',
+        run: () => setShowReflog(true),
+      },
+      {
+        id: 'theme',
+        label: `Switch Theme (Current: ${theme})`,
+        category: 'Appearance',
+        run: cycleTheme,
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeRepo, theme],
+  );
+
+  if (booting) {
+    return (
+      <div className="h-screen w-screen bg-canvas flex flex-col items-center justify-center gap-3 text-secondary">
+        <div className="w-8 h-8 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin" />
+        <span className="text-xs font-mono tracking-wider uppercase">Initializing Git TD...</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-canvas text-primary overflow-hidden">
+      <TopBar
+        mode={mode}
+        serverAvailable={serverAvailable}
+        repos={repos}
+        activeRepo={activeRepo}
+        ahead={status?.ahead ?? 0}
+        behind={status?.behind ?? 0}
+        busyAction={busyAction}
+        theme={theme}
+        accounts={accounts}
+        securityStatus={securityStatus}
+        secretFindingsCount={secretFindings.length}
+        onSelectRepo={async (path) => {
+          await api.openRepo(path);
+          setActiveRepo(path);
+          setInspectorMode('wip');
+          setSelectedSha(null);
+          await refreshRepoData(path);
+        }}
+        onOpenRepoModal={() => {
+          setClonePrefill(null);
+          setShowRepoModal(true);
+        }}
+        onUndo={() => runGitAction('undo', () => api.undo(activeRepo!), 'Undid last action')}
+        onRedo={() => runGitAction('redo', () => api.redo(activeRepo!), 'Redid action')}
+        onFetch={() => runGitAction('fetch', () => api.remoteFetch(activeRepo!), 'Fetched all remotes')}
+        onPull={() => runGitAction('pull', () => api.remotePull(activeRepo!), 'Pulled remote updates')}
+        onPush={() => runGitAction('push', () => api.remotePush(activeRepo!), 'Pushed branch to remote')}
+        onCreateBranch={() =>
+          setPromptModal({
+            title: 'Create New Branch',
+            placeholder: 'feat/new-branch',
+            confirmLabel: 'Create & Checkout',
+            onConfirm: (name) =>
+              runGitAction('branch', () => api.createBranch(activeRepo!, name, undefined, true), `Created ${name}`),
+          })
+        }
+        onStash={() =>
+          setPromptModal({
+            title: 'Stash Working Changes',
+            placeholder: 'WIP message (optional)',
+            confirmLabel: 'Stash Changes',
+            defaultValue: `WIP on ${status?.branch ?? 'HEAD'}`,
+            onConfirm: (msg) =>
+              runGitAction('stash', () => api.stashSave(activeRepo!, msg), 'Saved changes to stash'),
+          })
+        }
+        onPopStash={() =>
+          runGitAction('stash-pop', () => api.stashApply(activeRepo!, 0, true), 'Popped latest stash')
+        }
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
+        onOpenIntegrations={() => setIntegrationsTab('accounts')}
+        onOpenSecurity={() => setShowSecurity(true)}
+        onOpenReflog={() => setShowReflog(true)}
+        onCycleTheme={cycleTheme}
+        onToggleDemoMode={handleToggleDemoMode}
+      />
+
+      {/* Main 3-Pane Workspace */}
+      <main className="flex-1 flex min-h-0 overflow-hidden">
+        <LeftSidebar
+          width={sidebarWidth}
+          refs={refs}
+          pullRequests={pullRequests}
+          headBranch={graph?.head_branch ?? status?.branch ?? null}
+          branchFilter={branchFilter}
+          onSelectBranchFilter={setBranchFilter}
+          onCheckoutBranch={(name) =>
+            runGitAction('checkout', () => api.checkout(activeRepo!, name), `Checked out ${name}`)
+          }
+          onDeleteBranch={(name) =>
+            runGitAction('delete-branch', () => api.deleteBranch(activeRepo!, name), `Deleted branch ${name}`)
+          }
+          onMergeBranch={(name) =>
+            runGitAction('merge', () => api.merge(activeRepo!, name), `Merged ${name}`)
+          }
+          onApplyStash={(idx, pop) =>
+            runGitAction('stash-apply', () => api.stashApply(activeRepo!, idx, pop), pop ? 'Popped stash' : 'Applied stash')
+          }
+          onDropStash={(idx) =>
+            runGitAction('stash-drop', () => api.stashDrop(activeRepo!, idx), 'Dropped stash')
+          }
+          onDeleteTag={(name) =>
+            runGitAction('delete-tag', () => api.deleteTag(activeRepo!, name), `Deleted tag ${name}`)
+          }
+          onOpenCreatePr={() => setIntegrationsTab('pulls')}
+          onOpenIntegrations={() => setIntegrationsTab('pulls')}
+        />
+
+        {/* Left Resize Handle */}
+        <div
+          onMouseDown={() => {
+            draggingRef.current = 'left';
+          }}
+          className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
+        />
+
+        <CommitGraph
+          graph={graph}
+          status={status}
+          selectedSha={selectedSha}
+          inspectorMode={inspectorMode}
+          search={search}
+          branchFilter={branchFilter}
+          onSearchChange={setSearch}
+          onClearBranchFilter={() => setBranchFilter(null)}
+          onSelectWip={() => setInspectorMode('wip')}
+          onSelectCommit={handleSelectCommit}
+          onLoadMore={() => {
+            const next = graphLimit + 300;
+            setGraphLimit(next);
+            if (activeRepo) refreshRepoData(activeRepo, { limitVal: next });
+          }}
+          onCheckout={(target) =>
+            runGitAction('checkout', () => api.checkout(activeRepo!, target), `Checked out ${target.slice(0, 18)}`)
+          }
+          onCreateBranchAt={(sha) =>
+            setPromptModal({
+              title: `Create Branch at ${sha.slice(0, 7)}`,
+              placeholder: 'feat/from-commit',
+              confirmLabel: 'Create Branch',
+              onConfirm: (name) =>
+                runGitAction('branch', () => api.createBranch(activeRepo!, name, sha, true), `Created ${name}`),
+            })
+          }
+          onCreateTagAt={(sha) =>
+            setPromptModal({
+              title: `Create Tag at ${sha.slice(0, 7)}`,
+              placeholder: 'v0.1.0',
+              confirmLabel: 'Create Tag',
+              onConfirm: (name) =>
+                runGitAction('tag', () => api.createTag(activeRepo!, name, sha), `Created tag ${name}`),
+            })
+          }
+          onMergeRef={(target) =>
+            runGitAction('merge', () => api.merge(activeRepo!, target), `Merged ${target}`)
+          }
+          onRebaseOnto={(target) =>
+            runGitAction('rebase', () => api.rebase(activeRepo!, target), `Rebased onto ${target.slice(0, 7)}`)
+          }
+          onCherryPick={(sha) =>
+            runGitAction('cherry-pick', () => api.cherryPick(activeRepo!, sha), `Cherry-picked ${sha.slice(0, 7)}`)
+          }
+          onRevert={(sha) =>
+            runGitAction('revert', () => api.revert(activeRepo!, sha), `Reverted ${sha.slice(0, 7)}`)
+          }
+          onReset={(sha, resetMode) =>
+            runGitAction('reset', () => api.reset(activeRepo!, sha, resetMode), `Reset (${resetMode}) to ${sha.slice(0, 7)}`)
+          }
+          onCopySha={(sha) => {
+            navigator.clipboard?.writeText(sha);
+            notify('info', `Copied SHA ${sha.slice(0, 10)}`);
+          }}
+        />
+
+        {/* Right Resize Handle */}
+        <div
+          onMouseDown={() => {
+            draggingRef.current = 'right';
+          }}
+          className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
+        />
+
+        <RightInspector
+          width={inspectorWidth}
+          mode={inspectorMode}
+          status={status}
+          commitDetail={commitDetail}
+          secretFindings={secretFindings}
+          gpgDefaultEnabled={securityStatus?.gpg_signing_enabled ?? false}
+          onSwitchToWip={() => setInspectorMode('wip')}
+          onStageFiles={(paths) => runGitAction('stage', () => api.stage(activeRepo!, { paths }))}
+          onStageAll={() => runGitAction('stage-all', () => api.stage(activeRepo!, { all: true }))}
+          onUnstageFiles={(paths) => runGitAction('unstage', () => api.unstage(activeRepo!, { paths }))}
+          onUnstageAll={() => runGitAction('unstage-all', () => api.unstage(activeRepo!, { all: true }))}
+          onDiscardFiles={(paths) =>
+            runGitAction('discard', () => api.discard(activeRepo!, { paths, include_untracked: true }), 'Discarded changes')
+          }
+          onCommit={async (payload) => {
+            if (!activeRepo) return false;
+            try {
+              const res = await api.commit(activeRepo, payload);
+              await refreshRepoData(activeRepo);
+              notify('success', `Committed ${res.sha.slice(0, 7)}`);
+              return true;
+            } catch (e) {
+              if (e instanceof ApiError && e.secret_warnings?.length) {
+                setSecretFindings(e.secret_warnings);
+              }
+              notify('error', e instanceof Error ? e.message : 'Commit failed');
+              return false;
+            }
+          }}
+          onOpenDiff={(opts) => setDiffTarget(opts)}
+          onOpenConflict={(path) => setConflictPath(path)}
+          onCopySha={(sha) => {
+            navigator.clipboard?.writeText(sha);
+            notify('info', `Copied SHA ${sha.slice(0, 10)}`);
+          }}
+          onAbortOperation={(op) =>
+            runGitAction('abort', async () => {
+              if (op.includes('rebasing')) await api.rebase(activeRepo!, '', { abort: true });
+              else await api.merge(activeRepo!, '', { abort: true });
+            }, `Aborted ${op}`)
+          }
+        />
+      </main>
+
+      {/* Bottom Status Bar */}
+      <footer className="h-6 px-3 bg-panel border-t border-subtle flex items-center justify-between text-[11px] text-muted select-none shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="font-mono truncate max-w-md text-secondary">{activeRepo || 'No repository'}</span>
+          {status?.upstream && (
+            <span className="hidden sm:inline font-mono text-cyan-400/80">
+              upstream: {status.upstream}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-3 shrink-0 font-mono">
+          {health?.git_version && <span className="hidden md:inline">{health.git_version}</span>}
+          <span className="text-emerald-400">Git TD v{health?.version || '0.1.0'}</span>
+        </div>
+      </footer>
+
+      {/* Modals */}
+      {diffTarget && activeRepo && (
+        <DiffViewer
+          repo={activeRepo}
+          target={diffTarget}
+          onClose={() => setDiffTarget(null)}
+          onStagePatch={async (patch, unstage) => {
+            if (unstage) await api.unstage(activeRepo, { patch });
+            else await api.stage(activeRepo, { patch });
+            await refreshRepoData(activeRepo);
+          }}
+        />
+      )}
+
+      {conflictPath && activeRepo && (
+        <ConflictResolver
+          repo={activeRepo}
+          path={conflictPath}
+          onClose={() => setConflictPath(null)}
+          onResolved={async () => {
+            await refreshRepoData(activeRepo);
+            notify('success', `Resolved & staged ${conflictPath}`);
+          }}
+        />
+      )}
+
+      {showRepoModal && (
+        <RepoManagerModal
+          accounts={accounts}
+          initialClone={clonePrefill}
+          onClose={() => setShowRepoModal(false)}
+          onRepoOpened={loadAllReposAndActive}
+        />
+      )}
+
+      {integrationsTab && (
+        <IntegrationsHub
+          accounts={accounts}
+          localBranches={(refs?.local_branches ?? []).map((b) => b.name)}
+          headBranch={status?.branch ?? null}
+          sshKeys={sshKeys}
+          initialTab={integrationsTab}
+          onClose={() => setIntegrationsTab(null)}
+          onAccountsChanged={refreshGlobal}
+          onPullsChanged={setPullRequests}
+          onCloneRequest={(url, accountId, name) => {
+            setIntegrationsTab(null);
+            setClonePrefill({ url, accountId, name });
+            setShowRepoModal(true);
+          }}
+        />
+      )}
+
+      {showSecurity && (
+        <SecurityCenter
+          repo={activeRepo || ''}
+          status={securityStatus}
+          onClose={() => setShowSecurity(false)}
+          onStatusRefresh={refreshGlobal}
+        />
+      )}
+
+      {showCommandPalette && (
+        <CommandPaletteModal commands={commandList} onClose={() => setShowCommandPalette(false)} />
+      )}
+
+      {showReflog && activeRepo && (
+        <ReflogModal
+          repo={activeRepo}
+          onClose={() => setShowReflog(false)}
+          onCheckout={(sha) =>
+            runGitAction('checkout', () => api.checkout(activeRepo, sha), `Checked out ${sha.slice(0, 7)}`)
+          }
+        />
+      )}
+
+      {promptModal && (
+        <InputPromptModal
+          title={promptModal.title}
+          placeholder={promptModal.placeholder}
+          confirmLabel={promptModal.confirmLabel}
+          defaultValue={promptModal.defaultValue}
+          onConfirm={promptModal.onConfirm}
+          onClose={() => setPromptModal(null)}
+        />
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          className={`fixed bottom-9 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg border shadow-elevated flex items-center gap-2 text-xs font-medium ${
+            toast.kind === 'error'
+              ? 'bg-rose-950/95 border-rose-500/60 text-rose-200'
+              : toast.kind === 'success'
+                ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-200'
+                : 'bg-card border-strong text-primary'
+          }`}
+        >
+          {toast.kind === 'error' ? (
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          ) : toast.kind === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <Info className="w-4 h-4 text-cyan-400 shrink-0" />
+          )}
+          <span>{toast.message}</span>
+          <button type="button" onClick={() => setToast(null)} className="ml-1 opacity-70 hover:opacity-100 cursor-pointer">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

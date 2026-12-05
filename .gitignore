@@ -1,0 +1,40 @@
+# Rust build artifacts
+/target/
+**/target/
+**/*.rs.bk
+Cargo.lock
+
+# Release & packaging outputs
+/dist/
+*.exe
+*.msi
+*.dmg
+*.app
+*.zip
+
+# Frontend dependencies & build output
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Logs & environment files
+*.log
+.env
+.env.*
+!.env.example
+
+# Vault, key material, and local runtime state
+*.vault
+*.key
+*.pem
+*.p12
+.gittd/
+gittd-audit.jsonl
+gittd-vault.json
+*.askpass.*
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
