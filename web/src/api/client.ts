@@ -99,33 +99,40 @@ class GitTdApiClient {
   async bootstrap(): Promise<{ mode: AppMode; health: HealthResponse }> {
     this.token = this.resolveInjectedToken();
 
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1400);
-      const healthResp = await fetch('/api/v1/health', { signal: controller.signal });
-      clearTimeout(timeout);
+    const isStaticHosted =
+      typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io');
 
-      if (healthResp.ok) {
-        const health = (await healthResp.json()) as HealthResponse;
-        this.healthInfo = health;
-        this.serverAvailable = true;
+    if (!isStaticHosted) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 1400);
+        const healthResp = await fetch('/api/v1/health', { signal: controller.signal });
+        clearTimeout(timeout);
 
-        if (!this.token) {
-          const bootResp = await fetch('/api/v1/auth/bootstrap');
-          if (bootResp.ok) {
-            const boot = (await bootResp.json()) as AuthBootstrapResponse;
-            if (boot.token) {
-              this.token = boot.token;
-              sessionStorage.setItem('gittd_bearer_token', boot.token);
+        const contentType = healthResp.headers.get('content-type') ?? '';
+        if (healthResp.ok && contentType.includes('application/json')) {
+          const health = (await healthResp.json()) as HealthResponse;
+          this.healthInfo = health;
+          this.serverAvailable = true;
+
+          if (!this.token) {
+            const bootResp = await fetch('/api/v1/auth/bootstrap');
+            const bootContentType = bootResp.headers.get('content-type') ?? '';
+            if (bootResp.ok && bootContentType.includes('application/json')) {
+              const boot = (await bootResp.json()) as AuthBootstrapResponse;
+              if (boot.token) {
+                this.token = boot.token;
+                sessionStorage.setItem('gittd_bearer_token', boot.token);
+              }
             }
           }
-        }
 
-        this.mode = health.mode === 'web' ? 'web' : 'desktop';
-        return { mode: this.mode, health };
+          this.mode = health.mode === 'web' ? 'web' : 'desktop';
+          return { mode: this.mode, health };
+        }
+      } catch {
+        // No Rust server reachable -> Standalone Web + Demo mode
       }
-    } catch {
-      // No Rust server reachable -> Standalone Web + Demo mode
     }
 
     this.serverAvailable = false;

@@ -55,8 +55,8 @@ Download `Git-TD-v0.1.1-windows-x64.exe` from the [GitHub Releases](https://gith
 - **Web Server Mode**: `.\Git-TD-v0.1.1-windows-x64.exe --web --port 3141`
 - **Headless / CI Mode**: `.\Git-TD-v0.1.1-windows-x64.exe --web --port 3141 --no-open`
 
-### 2. Static Web Bundle (`gittd-web-v0.1.1.zip`)
-Extract `gittd-web-v0.1.1.zip` and serve via any static file server (or open on GitHub Pages). Without a local Rust backend, Git TD automatically launches in **Web Mode** with an interactive multi-branch **Demo Repository** (including Secret Guard & Conflict Resolver demos) plus browser-side GitHub/GitLab API connections.
+### 2. Live Web App & Static Web Bundle (`gittd-web-v0.1.1.zip`)
+Launch the hosted Web Edition directly at **[https://duydev1205.github.io/GitTD/](https://duydev1205.github.io/GitTD/)**, or extract `gittd-web-v0.1.1.zip` and serve via any static file server. Without a local Rust backend, Git TD automatically launches in **Web Mode** with an interactive multi-branch **Demo Repository** (including Secret Guard, Conflict Resolver, & Push-Behind Pull-Before-Push demos) plus browser-side GitHub/GitLab API connections.
 
 ### 3. macOS Universal `.dmg` (Apple Silicon + Intel)
 Build locally on macOS or download from GitHub Actions Release artifacts (`universal-apple-darwin`). See build instructions below.

@@ -58,6 +58,10 @@ jobs:
         with:
           name: web-dist
           path: web/dist
+      - name: Prepare Pages SPA Fallback & .nojekyll
+        run: |
+          cp web/dist/index.html web/dist/404.html
+          touch web/dist/.nojekyll
       - uses: actions/configure-pages@v5
         with:
           enablement: true
