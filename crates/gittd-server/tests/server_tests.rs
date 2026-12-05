@@ -546,3 +546,219 @@ async fn browse_drives_close_repo_and_updater_guards() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn repo_alias_restore_file_compare_and_file_history() {
+    let (app, token, tmp) = setup_test_app().await;
+    let repo_dir = tmp.path().join("pro-repo");
+    let repo_str = gittd_core::clean_display_path(&repo_dir);
+
+    // Init repo
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/init")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "path": repo_str, "default_branch": "main" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let opened = read_json(resp).await;
+    let canonical_repo = opened["active_path"].as_str().unwrap().to_string();
+
+    run_git_ok(&repo_dir, &["config", "user.name", "Git TD Pro"]);
+    run_git_ok(&repo_dir, &["config", "user.email", "pro@gittd.local"]);
+
+    std::fs::write(repo_dir.join("notes.txt"), "v1 line\n").unwrap();
+    run_git_ok(&repo_dir, &["add", "."]);
+    run_git_ok(&repo_dir, &["commit", "-m", "docs: add notes v1"]);
+    let sha1 = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo_dir)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    std::fs::write(repo_dir.join("notes.txt"), "v2 line\nsecond line\n").unwrap();
+    run_git_ok(&repo_dir, &["add", "."]);
+    run_git_ok(&repo_dir, &["commit", "-m", "docs: update notes v2"]);
+    let sha2 = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo_dir)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    // 1. Set, persist, and clear repo alias + color
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/alias")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "path": canonical_repo,
+                        "alias": "Git TD Studio",
+                        "color": "#38bdf8"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let aliased = read_json(resp).await;
+    assert_eq!(aliased["recent"][0]["alias"], "Git TD Studio");
+    assert_eq!(aliased["recent"][0]["color"], "#38bdf8");
+
+    // Re-open preserves alias/color
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/open")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "path": canonical_repo }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let reopened = read_json(resp).await;
+    assert_eq!(reopened["recent"][0]["alias"], "Git TD Studio");
+    assert_eq!(reopened["recent"][0]["color"], "#38bdf8");
+
+    // Clear alias/color
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/alias")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "path": canonical_repo, "alias": "", "color": null }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cleared = read_json(resp).await;
+    assert!(cleared["recent"][0]["alias"].is_null());
+
+    // 2. Compare revisions sha1..sha2
+    let enc_repo: String = url::form_urlencoded::byte_serialize(canonical_repo.as_bytes()).collect();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/git/compare?repo={enc_repo}&base={sha1}&head={sha2}"
+                ))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cmp = read_json(resp).await;
+    assert_eq!(cmp["files"].as_array().unwrap().len(), 1);
+    assert_eq!(cmp["files"][0]["path"], "notes.txt");
+    assert!(cmp["total_additions"].as_u64().unwrap() >= 2);
+
+    // 3. File history for notes.txt
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/git/file-history?repo={enc_repo}&path=notes.txt&limit=50"
+                ))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let hist = read_json(resp).await;
+    assert_eq!(hist["path"], "notes.txt");
+    assert_eq!(hist["commits"].as_array().unwrap().len(), 2);
+
+    // 4. Restore file from sha1 & verify traversal rejection
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/git/file/restore")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "repo": canonical_repo, "sha": sha1, "path": "notes.txt" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("notes.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "v1 line\n"
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/git/file/restore")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "repo": canonical_repo, "sha": sha1, "path": "../outside.txt" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}

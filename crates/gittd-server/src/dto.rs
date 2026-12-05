@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 use gittd_core::{
     BlameResponse, BranchInfo, CommitDetail, CommitFileChange, CommitNode, ConflictFile,
-    GraphEdge, GraphRef, GraphResponse, RefType, ReflogEntry, RefsResponse, RemoteBranchInfo,
-    RemoteInfo, RepoState, StashInfo, SubmoduleInfo, TagInfo, WorktreeInfo,
+    FileHistoryResponse, GraphEdge, GraphRef, GraphResponse, RefType, ReflogEntry, RefsResponse,
+    RemoteBranchInfo, RemoteInfo, RepoState, StashInfo, SubmoduleInfo, TagInfo, WorktreeInfo,
 };
 use gittd_providers::{DetectedProvider, DeviceCodePollResult, ProviderAccount, ProviderKind};
 use serde::Serialize;
@@ -127,6 +127,21 @@ impl From<CommitDetail> for CommitDetailDto {
             commit: CommitNodeDto::from(d.commit),
             files: d.files,
             raw_gpg_output: d.raw_gpg_output,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct FileHistoryResponseDto {
+    pub path: String,
+    pub commits: Vec<CommitNodeDto>,
+}
+
+impl From<FileHistoryResponse> for FileHistoryResponseDto {
+    fn from(f: FileHistoryResponse) -> Self {
+        Self {
+            path: f.path,
+            commits: f.commits.into_iter().map(CommitNodeDto::from).collect(),
         }
     }
 }

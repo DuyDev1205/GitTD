@@ -1,15 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   Box,
   ChevronDown,
   ChevronRight,
+  Crosshair,
   Folder,
   FolderOpen,
   FolderTree,
   GitBranch,
   GitPullRequest,
   Globe,
+  Pin,
   Plug,
   Plus,
   Search,
@@ -17,12 +19,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ProviderAccount, PullRequest, RefsResponse, RemoteInfo } from '../types/api';
+import type { BranchRef, ProviderAccount, PullRequest, RefsResponse, RemoteInfo } from '../types/api';
 import { buildBranchTree, type BranchTreeNode } from '../utils/format';
 import { ProviderGlyph } from './Logo';
 
 interface LeftSidebarProps {
   width: number;
+  repoPath: string;
   refs: RefsResponse | null;
   pullRequests: PullRequest[];
   accounts: ProviderAccount[];
@@ -41,6 +44,7 @@ interface LeftSidebarProps {
 
 export function LeftSidebar({
   width,
+  repoPath,
   refs,
   pullRequests,
   accounts,
@@ -57,7 +61,9 @@ export function LeftSidebar({
   onOpenIntegrations,
 }: LeftSidebarProps) {
   const [refSearch, setRefSearch] = useState('');
+  const [pinnedBranches, setPinnedBranches] = useState<string[]>([]);
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
+    pinned: true,
     local: true,
     remote: true,
     pulls: true,
@@ -73,6 +79,26 @@ export function LeftSidebar({
     release: true,
   });
 
+  // Load/save pinned branches per repository
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`gittd_pinned_branches:${repoPath}`);
+      setPinnedBranches(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      setPinnedBranches([]);
+    }
+  }, [repoPath]);
+
+  const togglePin = (branchName: string) => {
+    setPinnedBranches((prev) => {
+      const next = prev.includes(branchName)
+        ? prev.filter((b) => b !== branchName)
+        : [...prev, branchName];
+      localStorage.setItem(`gittd_pinned_branches:${repoPath}`, JSON.stringify(next));
+      return next;
+    });
+  };
+
   const toggleSection = (key: string) =>
     setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
@@ -85,6 +111,14 @@ export function LeftSidebar({
     () => (refs?.local_branches ?? []).filter((b) => !q || b.name.toLowerCase().includes(q)),
     [refs?.local_branches, q],
   );
+
+  const pinnedBranchObjs = useMemo(() => {
+    const map = new Map<string, BranchRef>();
+    (refs?.local_branches ?? []).forEach((b) => map.set(b.name, b));
+    return pinnedBranches
+      .map((name) => map.get(name))
+      .filter((b): b is BranchRef => !!b && (!q || b.name.toLowerCase().includes(q)));
+  }, [refs?.local_branches, pinnedBranches, q]);
 
   const localTree = useMemo(() => buildBranchTree(filteredLocalBranches), [filteredLocalBranches]);
 
@@ -174,6 +208,58 @@ export function LeftSidebar({
       </div>
 
       <div className="flex-1 overflow-y-auto py-2 px-1.5 space-y-2">
+        {/* Pinned Branches */}
+        {pinnedBranchObjs.length > 0 && (
+          <div>
+            <SectionHeader
+              title="Pinned"
+              count={pinnedBranchObjs.length}
+              open={openSections.pinned}
+              onToggle={() => toggleSection('pinned')}
+              icon={<Pin className="w-3.5 h-3.5 text-amber-400" />}
+            />
+            {openSections.pinned && (
+              <div className="mt-0.5 space-y-0.5 pl-1">
+                {pinnedBranchObjs.map((br) => {
+                  const isHead = br.name === headBranch || br.is_head;
+                  const isFiltered = branchFilter === br.name;
+                  return (
+                    <div
+                      key={`pin-${br.name}`}
+                      onClick={() => onSelectBranchFilter(isFiltered ? null : br.name)}
+                      onDoubleClick={() => onCheckoutBranch(br.name)}
+                      title="Click to filter • Double-click to checkout"
+                      className={`group flex items-center justify-between py-1 px-2 rounded-md text-xs cursor-pointer transition ${
+                        isHead
+                          ? 'bg-selected text-primary font-medium'
+                          : isFiltered
+                            ? 'bg-hover text-cyan-300'
+                            : 'text-secondary hover:bg-hover hover:text-primary'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isHead && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
+                        <span className="truncate font-mono text-[11.5px]">{br.name}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePin(br.name);
+                        }}
+                        title="Unpin branch"
+                        className="opacity-70 hover:opacity-100 text-amber-300 cursor-pointer"
+                      >
+                        <Pin className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Branches */}
         <div>
           <SectionHeader
@@ -192,12 +278,14 @@ export function LeftSidebar({
                   depth={0}
                   headBranch={headBranch}
                   branchFilter={branchFilter}
+                  pinnedSet={new Set(pinnedBranches)}
                   expandedFolders={expandedFolders}
                   onToggleFolder={toggleFolder}
                   onSelectFilter={onSelectBranchFilter}
                   onCheckout={onCheckoutBranch}
                   onDelete={onDeleteBranch}
                   onMerge={onMergeBranch}
+                  onTogglePin={togglePin}
                 />
               ))}
             </div>
@@ -373,7 +461,6 @@ export function LeftSidebar({
           )}
         </div>
 
-        {/* Worktrees (hidden automatically when count === 0) */}
         {worktreeCount > 0 && (
           <div>
             <SectionHeader
@@ -396,7 +483,6 @@ export function LeftSidebar({
           </div>
         )}
 
-        {/* Submodules (hidden automatically when count === 0) */}
         {submoduleCount > 0 && (
           <div>
             <SectionHeader
@@ -482,23 +568,27 @@ function BranchTreeRow({
   depth,
   headBranch,
   branchFilter,
+  pinnedSet,
   expandedFolders,
   onToggleFolder,
   onSelectFilter,
   onCheckout,
   onDelete,
   onMerge,
+  onTogglePin,
 }: {
   node: BranchTreeNode;
   depth: number;
   headBranch: string | null;
   branchFilter: string | null;
+  pinnedSet: Set<string>;
   expandedFolders: Record<string, boolean>;
   onToggleFolder: (path: string) => void;
   onSelectFilter: (branch: string | null) => void;
   onCheckout: (name: string) => void;
   onDelete: (name: string) => void;
   onMerge: (name: string) => void;
+  onTogglePin: (name: string) => void;
 }) {
   const isFolder = node.children.length > 0 && !node.branch;
   const isExpanded = expandedFolders[node.fullPath] ?? true;
@@ -526,12 +616,14 @@ function BranchTreeRow({
               depth={depth + 1}
               headBranch={headBranch}
               branchFilter={branchFilter}
+              pinnedSet={pinnedSet}
               expandedFolders={expandedFolders}
               onToggleFolder={onToggleFolder}
               onSelectFilter={onSelectFilter}
               onCheckout={onCheckout}
               onDelete={onDelete}
               onMerge={onMerge}
+              onTogglePin={onTogglePin}
             />
           ))}
       </div>
@@ -541,6 +633,7 @@ function BranchTreeRow({
   const branch = node.branch!;
   const isHead = branch.name === headBranch || branch.is_head;
   const isFiltered = branchFilter === branch.name;
+  const isPinned = pinnedSet.has(branch.name);
 
   return (
     <div
@@ -567,32 +660,49 @@ function BranchTreeRow({
         {(branch.behind ?? 0) > 0 && (
           <span className="text-[10px] font-mono text-cyan-400">↓{branch.behind}</span>
         )}
-        {!isHead && (
-          <div className="hidden group-hover:flex items-center gap-1 ml-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onMerge(branch.name);
-              }}
-              title={`Merge ${branch.name}`}
-              className="text-[10px] text-violet-300 hover:underline cursor-pointer"
-            >
-              Merge
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onDelete(branch.name);
-              }}
-              title={`Delete ${branch.name}`}
-              className="p-0.5 text-muted hover:text-rose-400 cursor-pointer"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          </div>
-        )}
+        <div
+          className="hidden group-hover:flex items-center gap-1 ml-1"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => onSelectFilter(isFiltered ? null : branch.name)}
+            title="Solo / filter branch"
+            className="p-0.5 text-muted hover:text-cyan-300 cursor-pointer"
+          >
+            <Crosshair className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onTogglePin(branch.name)}
+            title={isPinned ? 'Unpin branch' : 'Pin branch'}
+            className={`p-0.5 cursor-pointer ${
+              isPinned ? 'text-amber-300' : 'text-muted hover:text-amber-300'
+            }`}
+          >
+            <Pin className="w-3 h-3" />
+          </button>
+          {!isHead && (
+            <>
+              <button
+                type="button"
+                onClick={() => onMerge(branch.name)}
+                title={`Merge ${branch.name}`}
+                className="text-[10px] text-violet-300 hover:underline cursor-pointer"
+              >
+                Merge
+              </button>
+              <button
+                type="button"
+                onClick={() => onDelete(branch.name)}
+                title={`Delete ${branch.name}`}
+                className="p-0.5 text-muted hover:text-rose-400 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

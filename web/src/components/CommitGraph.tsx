@@ -1,19 +1,49 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
+  Crosshair,
   GitBranch,
   GitCommitHorizontal,
+  GitCompare,
   GitMerge,
   RotateCcw,
   Search,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   Tag,
   Terminal,
   X,
 } from 'lucide-react';
-import type { CommitNode, GraphResponse, RefBadge, StatusResponse } from '../types/api';
+import type {
+  CommitNode,
+  EdgeType,
+  GraphPrefs,
+  GraphResponse,
+  RefBadge,
+  StatusResponse,
+} from '../types/api';
 import { avatarColor, formatRelativeTime, getInitials, railColor } from '../utils/format';
+
+export const DEFAULT_GRAPH_PREFS: GraphPrefs = {
+  showGraph: true,
+  showRefs: true,
+  refsPlacement: 'inline',
+  showAuthor: true,
+  showDate: true,
+  dateFormat: 'relative',
+  showSha: true,
+  showGpgCi: true,
+  animations: true,
+  avatarNodes: false,
+  density: 'standard',
+};
+
+const DENSITY_HEIGHT: Record<GraphPrefs['density'], number> = {
+  compact: 34,
+  standard: 40,
+  relaxed: 46,
+};
 
 interface CommitGraphProps {
   graph: GraphResponse | null;
@@ -24,6 +54,7 @@ interface CommitGraphProps {
   branchFilter: string | null;
   onSearchChange: (val: string) => void;
   onClearBranchFilter: () => void;
+  onToggleFocusBranch: () => void;
   onSelectWip: () => void;
   onSelectCommit: (sha: string) => void;
   onLoadMore: () => void;
@@ -35,12 +66,13 @@ interface CommitGraphProps {
   onCherryPick: (sha: string) => void;
   onRevert: (sha: string) => void;
   onReset: (sha: string, mode: 'soft' | 'mixed' | 'hard') => void;
+  onCompareRevisions: (base: string, head: string) => void;
   onCopySha: (sha: string) => void;
 }
 
-const ROW_HEIGHT = 40;
-const LANE_WIDTH = 16;
-const GRAPH_PAD_X = 14;
+const LANE_WIDTH = 17;
+const GRAPH_PAD_X = 16;
+const REF_COL_WIDTH = 152;
 
 export function CommitGraph({
   graph,
@@ -51,6 +83,7 @@ export function CommitGraph({
   branchFilter,
   onSearchChange,
   onClearBranchFilter,
+  onToggleFocusBranch,
   onSelectWip,
   onSelectCommit,
   onLoadMore,
@@ -62,8 +95,27 @@ export function CommitGraph({
   onCherryPick,
   onRevert,
   onReset,
+  onCompareRevisions,
   onCopySha,
 }: CommitGraphProps) {
+  const [prefs, setPrefs] = useState<GraphPrefs>(() => {
+    try {
+      const raw = localStorage.getItem('gittd_graph_prefs');
+      if (raw) return { ...DEFAULT_GRAPH_PREFS, ...(JSON.parse(raw) as Partial<GraphPrefs>) };
+    } catch {
+      // ignore invalid stored prefs
+    }
+    return DEFAULT_GRAPH_PREFS;
+  });
+
+  useEffect(() => {
+    localStorage.setItem('gittd_graph_prefs', JSON.stringify(prefs));
+  }, [prefs]);
+
+  const [showColumnsPopover, setShowColumnsPopover] = useState(false);
+  const [hoveredSha, setHoveredSha] = useState<string | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -71,11 +123,27 @@ export function CommitGraph({
   } | null>(null);
 
   useEffect(() => {
-    const close = () => setContextMenu(null);
-    window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    const close = (e: MouseEvent) => {
+      setContextMenu(null);
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setShowColumnsPopover(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+        setShowColumnsPopover(false);
+      }
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
+  const rowHeight = DENSITY_HEIGHT[prefs.density];
   const nodes = graph?.nodes ?? [];
   const wipCount =
     (status?.staged.length ?? 0) +
@@ -87,8 +155,10 @@ export function CommitGraph({
   const rowOffset = showWipRow ? 1 : 0;
   const totalRows = nodes.length + rowOffset;
   const maxLanes = Math.max(1, graph?.max_lanes ?? 1);
-  const svgWidth = Math.max(56, GRAPH_PAD_X * 2 + maxLanes * LANE_WIDTH);
-  const svgHeight = Math.max(ROW_HEIGHT, totalRows * ROW_HEIGHT);
+  const svgWidth = Math.max(60, GRAPH_PAD_X * 2 + maxLanes * LANE_WIDTH);
+  const svgHeight = Math.max(rowHeight, totalRows * rowHeight);
+  const useDedicatedRefCol = prefs.showRefs && prefs.refsPlacement === 'column';
+  const svgLeftOffset = useDedicatedRefCol ? REF_COL_WIDTH + 16 : 16;
 
   const shaToRow = useMemo(() => {
     const map = new Map<string, { row: number; lane: number; color: number }>();
@@ -104,11 +174,14 @@ export function CommitGraph({
       ? { row: rowOffset, lane: nodes[0].lane, color: nodes[0].color_index }
       : undefined;
 
+  const headBranch = graph?.head_branch ?? status?.branch ?? null;
+  const isBranchFocused = !!headBranch && branchFilter === headBranch;
+
   return (
-    <section className="flex-1 min-w-[420px] bg-canvas flex flex-col overflow-hidden">
-      {/* Calm Search & Filter Bar */}
-      <div className="h-10 px-4 border-b border-subtle flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5 flex-1 min-w-0">
+    <section className="flex-1 min-w-[380px] bg-canvas flex flex-col overflow-hidden">
+      {/* Graph Search, Focus Branch & Columns Customization Bar */}
+      <div className="h-10 px-4 border-b border-subtle flex items-center justify-between gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 flex-1 min-w-0">
           <div className="relative flex-1 max-w-md">
             <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -129,7 +202,23 @@ export function CommitGraph({
             )}
           </div>
 
-          {branchFilter && (
+          {headBranch && (
+            <button
+              type="button"
+              onClick={onToggleFocusBranch}
+              title="Toggle focusing only the active branch"
+              className={`h-7 px-2 rounded-md border text-[11px] font-medium flex items-center gap-1 shrink-0 transition cursor-pointer ${
+                isBranchFocused
+                  ? 'bg-selected border-strong text-cyan-300'
+                  : 'bg-panel border-subtle text-secondary hover:text-primary hover:border-strong'
+              }`}
+            >
+              <Crosshair className="w-3 h-3" />
+              <span className="hidden md:inline">Focus {headBranch}</span>
+            </button>
+          )}
+
+          {branchFilter && !isBranchFocused && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/12 text-[11px] font-mono text-cyan-300">
               <GitBranch className="w-3 h-3" />
               {branchFilter}
@@ -140,160 +229,428 @@ export function CommitGraph({
           )}
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] text-muted shrink-0">
+        <div className="flex items-center gap-2 text-[11px] text-muted shrink-0 relative" ref={popoverRef}>
           {graph?.is_detached && (
             <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 font-medium">
               Detached HEAD
             </span>
           )}
-          <span className="font-mono">
+          <span className="font-mono hidden sm:inline">
             {nodes.length} commit{nodes.length === 1 ? '' : 's'}
           </span>
+
+          <button
+            type="button"
+            onClick={() => setShowColumnsPopover((v) => !v)}
+            title="Customize visible columns & graph animations"
+            className={`h-7 px-2 rounded-md border flex items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
+              showColumnsPopover
+                ? 'bg-selected border-strong text-primary'
+                : 'bg-panel border-subtle text-secondary hover:text-primary hover:border-strong'
+            }`}
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            <span>Columns</span>
+          </button>
+
+          {showColumnsPopover && (
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-xl bg-card border border-strong shadow-elevated p-3 space-y-3 text-xs animate-modal-pop"
+            >
+              <div className="flex items-center justify-between border-b border-subtle pb-2">
+                <span className="font-semibold text-primary">Columns &amp; Graph Settings</span>
+                <button
+                  type="button"
+                  onClick={() => setPrefs(DEFAULT_GRAPH_PREFS)}
+                  className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[10.5px] font-medium text-muted uppercase tracking-wider">
+                  Visible Columns
+                </div>
+                <ToggleRow
+                  label="Metro-Rail Graph"
+                  checked={prefs.showGraph}
+                  onChange={(v) => setPrefs((p) => ({ ...p, showGraph: v }))}
+                />
+                <ToggleRow
+                  label="Branch / Tag Badges"
+                  checked={prefs.showRefs}
+                  onChange={(v) => setPrefs((p) => ({ ...p, showRefs: v }))}
+                />
+                {prefs.showRefs && (
+                  <div className="flex items-center justify-between pl-4 py-0.5 text-[11px] text-secondary">
+                    <span>Ref Placement</span>
+                    <div className="flex rounded bg-input border border-subtle p-0.5">
+                      {(['inline', 'column'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setPrefs((p) => ({ ...p, refsPlacement: mode }))}
+                          className={`px-1.5 py-0.5 rounded capitalize cursor-pointer ${
+                            prefs.refsPlacement === mode
+                              ? 'bg-card text-primary font-medium'
+                              : 'text-muted hover:text-primary'
+                          }`}
+                        >
+                          {mode}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <ToggleRow
+                  label="Author"
+                  checked={prefs.showAuthor}
+                  onChange={(v) => setPrefs((p) => ({ ...p, showAuthor: v }))}
+                />
+                <ToggleRow
+                  label="Date"
+                  checked={prefs.showDate}
+                  onChange={(v) => setPrefs((p) => ({ ...p, showDate: v }))}
+                />
+                {prefs.showDate && (
+                  <div className="flex items-center justify-between pl-4 py-0.5 text-[11px] text-secondary">
+                    <span>Date Style</span>
+                    <div className="flex rounded bg-input border border-subtle p-0.5">
+                      {(['relative', 'absolute'] as const).map((fmt) => (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => setPrefs((p) => ({ ...p, dateFormat: fmt }))}
+                          className={`px-1.5 py-0.5 rounded capitalize cursor-pointer ${
+                            prefs.dateFormat === fmt
+                              ? 'bg-card text-primary font-medium'
+                              : 'text-muted hover:text-primary'
+                          }`}
+                        >
+                          {fmt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <ToggleRow
+                  label="Commit SHA"
+                  checked={prefs.showSha}
+                  onChange={(v) => setPrefs((p) => ({ ...p, showSha: v }))}
+                />
+                <ToggleRow
+                  label="GPG & CI Status"
+                  checked={prefs.showGpgCi}
+                  onChange={(v) => setPrefs((p) => ({ ...p, showGpgCi: v }))}
+                />
+              </div>
+
+              <div className="space-y-1.5 pt-2 border-t border-subtle">
+                <div className="text-[10.5px] font-medium text-muted uppercase tracking-wider">
+                  Graph Motion &amp; Style
+                </div>
+                <ToggleRow
+                  label="Smooth Animations"
+                  checked={prefs.animations}
+                  onChange={(v) => setPrefs((p) => ({ ...p, animations: v }))}
+                />
+                <ToggleRow
+                  label="Author Avatar Nodes"
+                  checked={prefs.avatarNodes}
+                  onChange={(v) => setPrefs((p) => ({ ...p, avatarNodes: v }))}
+                />
+                <div className="flex items-center justify-between py-0.5 text-[11px] text-secondary">
+                  <span>Row Density</span>
+                  <div className="flex rounded bg-input border border-subtle p-0.5">
+                    {(['compact', 'standard', 'relaxed'] as const).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setPrefs((p) => ({ ...p, density: d }))}
+                        className={`px-1.5 py-0.5 rounded capitalize cursor-pointer ${
+                          prefs.density === d
+                            ? 'bg-card text-primary font-medium'
+                            : 'text-muted hover:text-primary'
+                        }`}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Minimal Column Headers */}
+      {/* Column Headers */}
       <div className="h-7 px-4 border-b border-subtle flex items-center text-[11px] font-medium text-muted select-none shrink-0">
-        <div style={{ width: svgWidth }} className="shrink-0">
-          Graph
-        </div>
-        <div className="flex-1 min-w-0 px-2">Commit &amp; Refs</div>
-        <div className="w-28 text-right px-2 hidden sm:block">Author</div>
-        <div className="w-14 text-right px-2 hidden sm:block">Date</div>
-        <div className="w-16 text-right pl-2">SHA</div>
+        {useDedicatedRefCol && (
+          <div style={{ width: REF_COL_WIDTH }} className="shrink-0 pr-2">
+            Branch / Tag
+          </div>
+        )}
+        {prefs.showGraph && (
+          <div style={{ width: svgWidth }} className="shrink-0">
+            Graph
+          </div>
+        )}
+        <div className="flex-1 min-w-0 px-2">Commit{prefs.showRefs && !useDedicatedRefCol ? ' & Refs' : ''}</div>
+        {prefs.showAuthor && <div className="w-28 text-right px-2 hidden sm:block">Author</div>}
+        {prefs.showDate && (
+          <div className={`${prefs.dateFormat === 'absolute' ? 'w-24' : 'w-14'} text-right px-2 hidden sm:block`}>
+            Date
+          </div>
+        )}
+        {prefs.showSha && <div className="w-16 text-right pl-2">SHA</div>}
       </div>
 
-      {/* Scrollable 1:1 Aligned Graph + Rows */}
+      {/* Scrollable 1:1 Aligned Metro-Rail Graph + Rows */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden relative">
         <div className="relative" style={{ minHeight: svgHeight }}>
-          {/* SVG Rail & Node Layer */}
-          <svg
-            width={svgWidth}
-            height={svgHeight}
-            className="absolute top-0 left-4 pointer-events-none z-10"
-          >
-            {/* WIP -> HEAD dashed connector */}
-            {showWipRow && headRowInfo && (
-              <path
-                d={bezierPath(
-                  GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
-                  ROW_HEIGHT / 2,
-                  GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
-                  headRowInfo.row * ROW_HEIGHT + ROW_HEIGHT / 2,
-                )}
-                fill="none"
-                stroke="#fbbf24"
-                strokeWidth={1.75}
-                strokeDasharray="3 3"
-                opacity={0.8}
-              />
-            )}
+          {/* Metro-Rail SVG Layer */}
+          {prefs.showGraph && (
+            <svg
+              width={svgWidth}
+              height={svgHeight}
+              style={{ left: svgLeftOffset }}
+              className="absolute top-0 pointer-events-none z-10"
+            >
+              {/* WIP -> HEAD flowing dashed connector */}
+              {showWipRow && headRowInfo && (
+                <>
+                  <path
+                    d={metroEdgePath(
+                      GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+                      rowHeight / 2,
+                      GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+                      headRowInfo.row * rowHeight + rowHeight / 2,
+                      'straight',
+                      rowHeight,
+                    )}
+                    fill="none"
+                    stroke="var(--bg-canvas)"
+                    strokeWidth={4.5}
+                  />
+                  <path
+                    d={metroEdgePath(
+                      GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+                      rowHeight / 2,
+                      GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+                      headRowInfo.row * rowHeight + rowHeight / 2,
+                      'straight',
+                      rowHeight,
+                    )}
+                    fill="none"
+                    stroke="#fbbf24"
+                    strokeWidth={2}
+                    strokeDasharray="5 4"
+                    className={prefs.animations ? 'animate-dash-flow' : undefined}
+                    opacity={0.9}
+                  />
+                </>
+              )}
 
-            {/* Commit DAG edges */}
-            {nodes.map((node, idx) => {
-              const fromRow = idx + rowOffset;
-              const x1 = GRAPH_PAD_X + node.lane * LANE_WIDTH;
-              const y1 = fromRow * ROW_HEIGHT + ROW_HEIGHT / 2;
+              {/* Metro-Rail Edges with 5px Canvas Halo Under-Stroke */}
+              {nodes.map((node, idx) => {
+                const fromRow = idx + rowOffset;
+                const x1 = GRAPH_PAD_X + node.lane * LANE_WIDTH;
+                const y1 = fromRow * rowHeight + rowHeight / 2;
+                const isSourceHovered = hoveredSha === node.sha;
+                const dimUnrelated = prefs.animations && hoveredSha !== null && !isSourceHovered;
 
-              if (node.edges && node.edges.length > 0) {
-                return node.edges.map((edge, eIdx) => {
-                  const target = shaToRow.get(edge.to_sha);
+                const edgesToRender =
+                  node.edges && node.edges.length > 0
+                    ? node.edges.map((edge) => ({
+                        toSha: edge.to_sha,
+                        colorIdx: edge.color_index,
+                        edgeType: edge.edge_type as EdgeType,
+                      }))
+                    : node.parents.map((parentSha, pIdx) => {
+                        const target = shaToRow.get(parentSha);
+                        return {
+                          toSha: parentSha,
+                          colorIdx: pIdx === 0 ? node.color_index : (target?.color ?? node.color_index),
+                          edgeType: (pIdx > 0 ? 'merge' : 'straight') as EdgeType,
+                        };
+                      });
+
+                return edgesToRender.map((edge, eIdx) => {
+                  const target = shaToRow.get(edge.toSha);
                   if (!target) return null;
                   const x2 = GRAPH_PAD_X + target.lane * LANE_WIDTH;
-                  const y2 = target.row * ROW_HEIGHT + ROW_HEIGHT / 2;
+                  const y2 = target.row * rowHeight + rowHeight / 2;
+                  const d = metroEdgePath(x1, y1, x2, y2, edge.edgeType, rowHeight);
+                  const stroke = railColor(edge.colorIdx);
+
                   return (
-                    <path
-                      key={`${node.sha}-${edge.to_sha}-${eIdx}`}
-                      d={bezierPath(x1, y1, x2, y2)}
-                      fill="none"
-                      stroke={railColor(edge.color_index)}
-                      strokeWidth={1.75}
-                      strokeLinecap="round"
-                      opacity={0.85}
-                    />
+                    <g key={`${node.sha}-${edge.toSha}-${eIdx}`}>
+                      {/* Depth Halo separating crossing rails */}
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke="var(--bg-canvas)"
+                        strokeWidth={5}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={isSourceHovered && prefs.animations ? 2.8 : 2.2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity={dimUnrelated ? 0.42 : 0.92}
+                        className={prefs.animations ? 'rail-edge-smooth' : undefined}
+                      />
+                    </g>
                   );
                 });
-              }
+              })}
 
-              return node.parents.map((parentSha, pIdx) => {
-                const target = shaToRow.get(parentSha);
-                if (!target) return null;
-                const x2 = GRAPH_PAD_X + target.lane * LANE_WIDTH;
-                const y2 = target.row * ROW_HEIGHT + ROW_HEIGHT / 2;
-                return (
-                  <path
-                    key={`${node.sha}-${parentSha}`}
-                    d={bezierPath(x1, y1, x2, y2)}
-                    fill="none"
-                    stroke={railColor(pIdx === 0 ? node.color_index : target.color)}
-                    strokeWidth={1.75}
-                    strokeLinecap="round"
-                    opacity={0.85}
-                  />
-                );
-              });
-            })}
-
-            {/* WIP Node */}
-            {showWipRow && (
-              <g>
-                <circle
-                  cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
-                  cy={ROW_HEIGHT / 2}
-                  r={7}
-                  fill="#fbbf24"
-                  opacity={0.16}
-                />
-                <circle
-                  cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
-                  cy={ROW_HEIGHT / 2}
-                  r={4.2}
-                  fill="var(--bg-canvas)"
-                  stroke="#fbbf24"
-                  strokeWidth={1.75}
-                  strokeDasharray="2.5 2"
-                />
-              </g>
-            )}
-
-            {/* Commit Dots */}
-            {nodes.map((node, idx) => {
-              const cx = GRAPH_PAD_X + node.lane * LANE_WIDTH;
-              const cy = (idx + rowOffset) * ROW_HEIGHT + ROW_HEIGHT / 2;
-              const color = railColor(node.color_index);
-              const isSelected = inspectorMode === 'commit' && selectedSha === node.sha;
-              const isHead = node.sha === graph?.head_sha;
-              const isMerge = node.parents.length > 1;
-
-              return (
-                <g key={node.sha}>
-                  {(isSelected || isHead) && (
-                    <circle cx={cx} cy={cy} r={6.5} fill={color} opacity={0.18} />
-                  )}
+              {/* WIP Node */}
+              {showWipRow && (
+                <g>
                   <circle
-                    cx={cx}
-                    cy={cy}
-                    r={isMerge ? 4.2 : 3.5}
-                    fill={isMerge ? 'var(--bg-canvas)' : color}
-                    stroke={isMerge ? color : 'var(--bg-canvas)'}
-                    strokeWidth={isMerge ? 2 : 1.5}
+                    cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
+                    cy={rowHeight / 2}
+                    r={7.5}
+                    fill="#fbbf24"
+                    className={prefs.animations ? 'animate-head-breathe' : undefined}
+                    opacity={0.22}
+                  />
+                  <circle
+                    cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
+                    cy={rowHeight / 2}
+                    r={4.5}
+                    fill="var(--bg-canvas)"
+                    stroke="#fbbf24"
+                    strokeWidth={2}
+                    strokeDasharray="3 2"
                   />
                 </g>
-              );
-            })}
-          </svg>
+              )}
+
+              {/* Commit Nodes (with optional Avatar Nodes, Merge Double-Rings & HEAD breathing) */}
+              {nodes.map((node, idx) => {
+                const cx = GRAPH_PAD_X + node.lane * LANE_WIDTH;
+                const cy = (idx + rowOffset) * rowHeight + rowHeight / 2;
+                const color = railColor(node.color_index);
+                const isSelected = inspectorMode === 'commit' && selectedSha === node.sha;
+                const isHead = node.sha === graph?.head_sha;
+                const isMerge = node.parents.length > 1;
+                const isHovered = hoveredSha === node.sha;
+
+                if (prefs.avatarNodes) {
+                  return (
+                    <g
+                      key={node.sha}
+                      style={{
+                        transform: isHovered && prefs.animations ? 'scale(1.15)' : 'scale(1)',
+                      }}
+                      className={prefs.animations ? 'rail-node-smooth' : undefined}
+                    >
+                      {(isHead || isSelected) && (
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r={10.5}
+                          fill={color}
+                          className={isHead && prefs.animations ? 'animate-head-breathe' : undefined}
+                          opacity={0.25}
+                        />
+                      )}
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={8}
+                        fill="var(--bg-card)"
+                        stroke={color}
+                        strokeWidth={1.8}
+                      />
+                      <text
+                        x={cx}
+                        y={cy + 3}
+                        textAnchor="middle"
+                        fontSize="7.5"
+                        fontWeight="700"
+                        fill={color}
+                        fontFamily="var(--font-sans)"
+                      >
+                        {getInitials(node.author_name)}
+                      </text>
+                    </g>
+                  );
+                }
+
+                return (
+                  <g
+                    key={node.sha}
+                    style={{
+                      transform: isHovered && prefs.animations ? 'scale(1.22)' : 'scale(1)',
+                    }}
+                    className={prefs.animations ? 'rail-node-smooth' : undefined}
+                  >
+                    {(isHead || isSelected) && (
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={8.5}
+                        fill={color}
+                        className={isHead && prefs.animations ? 'animate-head-breathe' : undefined}
+                        opacity={0.22}
+                      />
+                    )}
+                    {isMerge ? (
+                      <>
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r={5.5}
+                          fill="var(--bg-canvas)"
+                          stroke={color}
+                          strokeWidth={2.2}
+                        />
+                        <circle cx={cx} cy={cy} r={2.3} fill={color} />
+                      </>
+                    ) : (
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={4.2}
+                        fill={color}
+                        stroke="var(--bg-canvas)"
+                        strokeWidth={1.6}
+                      />
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          )}
 
           {/* Commit Rows */}
           <div>
             {showWipRow && (
               <div
                 onClick={onSelectWip}
-                style={{ height: ROW_HEIGHT }}
+                style={{ height: rowHeight }}
                 className={`px-4 flex items-center cursor-pointer border-b border-subtle transition ${
                   inspectorMode === 'wip' ? 'bg-selected' : 'hover:bg-hover'
                 }`}
               >
-                <div style={{ width: svgWidth }} className="shrink-0" />
+                {useDedicatedRefCol && (
+                  <div style={{ width: REF_COL_WIDTH }} className="shrink-0 pr-2 flex justify-end">
+                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[11px] font-mono font-medium">
+                      WIP
+                    </span>
+                  </div>
+                )}
+                {prefs.showGraph && <div style={{ width: svgWidth }} className="shrink-0" />}
                 <div className="flex-1 min-w-0 px-2 flex items-center gap-2">
                   <span className="text-[13px] font-medium text-amber-300 truncate">
                     Working Tree Changes
@@ -321,9 +678,11 @@ export function CommitGraph({
                     )}
                   </div>
                 </div>
-                <div className="w-16 text-right pl-2 font-mono text-[11px] text-amber-300">
-                  index
-                </div>
+                {prefs.showSha && (
+                  <div className="w-16 text-right pl-2 font-mono text-[11px] text-amber-300">
+                    index
+                  </div>
+                )}
               </div>
             )}
 
@@ -334,26 +693,48 @@ export function CommitGraph({
               return (
                 <div
                   key={node.sha}
+                  onMouseEnter={() => setHoveredSha(node.sha)}
+                  onMouseLeave={() => setHoveredSha((curr) => (curr === node.sha ? null : curr))}
                   onClick={() => onSelectCommit(node.sha)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     onSelectCommit(node.sha);
                     setContextMenu({ x: e.clientX, y: e.clientY, node });
                   }}
-                  style={{ height: ROW_HEIGHT }}
+                  style={{ height: rowHeight }}
                   className={`px-4 flex items-center cursor-pointer border-b border-subtle transition ${
                     isSelected ? 'bg-selected' : 'hover:bg-hover'
                   }`}
                 >
-                  <div style={{ width: svgWidth }} className="shrink-0" />
+                  {useDedicatedRefCol && (
+                    <div
+                      style={{ width: REF_COL_WIDTH }}
+                      className="shrink-0 pr-2 flex items-center justify-end gap-1 overflow-hidden"
+                    >
+                      {node.refs.slice(0, 2).map((refBadge, idx) => (
+                        <InlineRefBadge
+                          key={`${refBadge.name}-${idx}`}
+                          badge={refBadge}
+                          railColor={color}
+                        />
+                      ))}
+                      {node.refs.length > 2 && (
+                        <span className="text-[10px] font-mono text-muted">
+                          +{node.refs.length - 2}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
-                  {/* Commit Message FIRST + Soft Inline Ref Badges */}
+                  {prefs.showGraph && <div style={{ width: svgWidth }} className="shrink-0" />}
+
+                  {/* Commit Message + Optional Inline Refs + GPG/CI */}
                   <div className="flex-1 min-w-0 px-2 flex items-center gap-2">
                     <span className="text-[13px] font-[450] text-primary truncate">
                       {node.summary}
                     </span>
 
-                    {node.refs.length > 0 && (
+                    {prefs.showRefs && !useDedicatedRefCol && node.refs.length > 0 && (
                       <div className="flex items-center gap-1 shrink-0">
                         {node.refs.slice(0, 3).map((refBadge, idx) => (
                           <InlineRefBadge
@@ -370,20 +751,24 @@ export function CommitGraph({
                       </div>
                     )}
 
-                    {node.gpg_status && (node.gpg_status === 'good' || node.gpg_status === 'G') && (
-                      <span
-                        title={`GPG Verified${node.gpg_signer ? `: ${node.gpg_signer}` : ''}`}
-                        className="shrink-0"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                      </span>
-                    )}
-                    {node.gpg_status && (node.gpg_status === 'bad' || node.gpg_status === 'B') && (
-                      <span title="Bad GPG Signature" className="shrink-0">
-                        <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-                      </span>
-                    )}
-                    {node.ci_status && (
+                    {prefs.showGpgCi &&
+                      node.gpg_status &&
+                      (node.gpg_status === 'good' || node.gpg_status === 'G') && (
+                        <span
+                          title={`GPG Verified${node.gpg_signer ? `: ${node.gpg_signer}` : ''}`}
+                          className="shrink-0"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                        </span>
+                      )}
+                    {prefs.showGpgCi &&
+                      node.gpg_status &&
+                      (node.gpg_status === 'bad' || node.gpg_status === 'B') && (
+                        <span title="Bad GPG Signature" className="shrink-0">
+                          <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+                        </span>
+                      )}
+                    {prefs.showGpgCi && node.ci_status && (
                       <span
                         title={`CI: ${node.ci_status}`}
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -397,29 +782,41 @@ export function CommitGraph({
                     )}
                   </div>
 
-                  {/* Author Initials Dot + Name */}
-                  <div className="w-28 hidden sm:flex items-center justify-end gap-1.5 px-2 min-w-0 shrink-0">
-                    <span
-                      style={{
-                        backgroundColor: `${avatarColor(node.author_name)}20`,
-                        color: avatarColor(node.author_name),
-                      }}
-                      className="w-[18px] h-[18px] rounded-full text-[9px] font-semibold inline-flex items-center justify-center shrink-0"
+                  {/* Author */}
+                  {prefs.showAuthor && (
+                    <div className="w-28 hidden sm:flex items-center justify-end gap-1.5 px-2 min-w-0 shrink-0">
+                      <span
+                        style={{
+                          backgroundColor: `${avatarColor(node.author_name)}20`,
+                          color: avatarColor(node.author_name),
+                        }}
+                        className="w-[18px] h-[18px] rounded-full text-[9px] font-semibold inline-flex items-center justify-center shrink-0"
+                      >
+                        {getInitials(node.author_name)}
+                      </span>
+                      <span className="text-xs text-secondary truncate">{node.author_name}</span>
+                    </div>
+                  )}
+
+                  {/* Date */}
+                  {prefs.showDate && (
+                    <div
+                      className={`${
+                        prefs.dateFormat === 'absolute' ? 'w-24' : 'w-14'
+                      } text-right px-2 text-[11px] text-muted hidden sm:block shrink-0 font-mono`}
                     >
-                      {getInitials(node.author_name)}
-                    </span>
-                    <span className="text-xs text-secondary truncate">{node.author_name}</span>
-                  </div>
+                      {prefs.dateFormat === 'absolute'
+                        ? formatAbsoluteShort(node.author_date)
+                        : formatCompactTime(node.author_date)}
+                    </div>
+                  )}
 
-                  {/* Compact Relative Date */}
-                  <div className="w-14 text-right px-2 text-[11px] text-muted hidden sm:block shrink-0">
-                    {formatCompactTime(node.author_date)}
-                  </div>
-
-                  {/* Short SHA */}
-                  <div className="w-16 text-right pl-2 font-mono text-[11px] text-muted shrink-0">
-                    {node.short_sha}
-                  </div>
+                  {/* SHA */}
+                  {prefs.showSha && (
+                    <div className="w-16 text-right pl-2 font-mono text-[11px] text-muted shrink-0">
+                      {node.short_sha}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -449,10 +846,11 @@ export function CommitGraph({
       {contextMenu && (
         <div
           style={{
-            top: Math.min(contextMenu.y, window.innerHeight - 330),
-            left: Math.min(contextMenu.x, window.innerWidth - 230),
+            top: Math.min(contextMenu.y, window.innerHeight - 380),
+            left: Math.min(contextMenu.x, window.innerWidth - 236),
           }}
-          className="fixed z-50 w-56 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs select-none"
+          className="fixed z-50 w-56 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs select-none animate-modal-pop"
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
           <div className="px-3 py-1.5 border-b border-subtle flex items-center justify-between">
@@ -484,6 +882,25 @@ export function CommitGraph({
               setContextMenu(null);
             }}
           />
+          <div className="my-1 border-t border-subtle" />
+          <ContextItem
+            icon={<GitCompare className="w-3.5 h-3.5 text-cyan-400" />}
+            label="Compare with HEAD"
+            onClick={() => {
+              onCompareRevisions(contextMenu.node.sha, 'HEAD');
+              setContextMenu(null);
+            }}
+          />
+          {selectedSha && selectedSha !== contextMenu.node.sha && (
+            <ContextItem
+              icon={<GitCompare className="w-3.5 h-3.5 text-indigo-400" />}
+              label={`Compare with ${selectedSha.slice(0, 7)}`}
+              onClick={() => {
+                onCompareRevisions(contextMenu.node.sha, selectedSha);
+                setContextMenu(null);
+              }}
+            />
+          )}
           <div className="my-1 border-t border-subtle" />
           <ContextItem
             icon={<GitMerge className="w-3.5 h-3.5 text-cyan-400" />}
@@ -554,17 +971,72 @@ export function CommitGraph({
   );
 }
 
+/**
+ * Computes silky Metro-Rail S-curves:
+ * - Same lane: vertical straight line
+ * - Adjacent row: smooth symmetric cubic S-curve
+ * - Multi-row `merge` (forking out): S-curve in first row only, then vertical rail
+ * - Multi-row `branch` (converging in): vertical rail, then S-curve in final row only
+ */
+function metroEdgePath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  edgeType: EdgeType,
+  rowHeight: number,
+): string {
+  if (Math.abs(x1 - x2) < 0.5) {
+    return `M ${x1} ${y1} L ${x2} ${y2}`;
+  }
+  const dy = y2 - y1;
+  if (Math.abs(dy) <= rowHeight + 2) {
+    const c = dy * 0.58;
+    return `M ${x1} ${y1} C ${x1} ${y1 + c}, ${x2} ${y2 - c}, ${x2} ${y2}`;
+  }
+
+  const step = Math.min(rowHeight, Math.abs(dy) * 0.5) * Math.sign(dy);
+  const c = step * 0.58;
+
+  if (edgeType === 'merge') {
+    const yMid = y1 + step;
+    return `M ${x1} ${y1} C ${x1} ${y1 + c}, ${x2} ${yMid - c}, ${x2} ${yMid} L ${x2} ${y2}`;
+  }
+
+  const yPre = y2 - step;
+  return `M ${x1} ${y1} L ${x1} ${yPre} C ${x1} ${yPre + c}, ${x2} ${y2 - c}, ${x2} ${y2}`;
+}
+
+function ToggleRow({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between py-0.5 cursor-pointer text-secondary hover:text-primary">
+      <span>{label}</span>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="accent-emerald-500 rounded cursor-pointer"
+      />
+    </label>
+  );
+}
+
 function formatCompactTime(isoDate: string): string {
   return formatRelativeTime(isoDate).replace(' ago', '').replace('just now', 'now');
 }
 
-function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
-  if (Math.abs(x1 - x2) < 0.5) {
-    return `M ${x1} ${y1} L ${x2} ${y2}`;
-  }
-  const dy = Math.abs(y2 - y1);
-  const ctrlOffset = Math.min(26, Math.max(12, dy * 0.45));
-  return `M ${x1} ${y1} C ${x1} ${y1 + ctrlOffset}, ${x2} ${y2 - ctrlOffset}, ${x2} ${y2}`;
+function formatAbsoluteShort(isoDate: string): string {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: '2-digit' });
 }
 
 function InlineRefBadge({ badge, railColor: color }: { badge: RefBadge; railColor: string }) {

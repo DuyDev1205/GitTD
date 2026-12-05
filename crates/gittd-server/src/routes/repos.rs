@@ -49,6 +49,13 @@ pub struct CloseRepoRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SetRepoAliasRequest {
+    pub path: String,
+    pub alias: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PickFolderRequest {
     pub initial_path: Option<String>,
 }
@@ -147,6 +154,34 @@ pub async fn close_repo_handler(
 ) -> Json<ReposResponseDto> {
     state.close_repo(&req.path).await;
     list_repos(State(state)).await
+}
+
+pub async fn set_repo_alias_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SetRepoAliasRequest>,
+) -> Result<Json<ReposResponseDto>, ApiError> {
+    let found = state
+        .set_repo_alias(&req.path, req.alias.clone(), req.color.clone())
+        .await
+        .map_err(ApiError::bad_request)?;
+    if !found {
+        return Err(ApiError::not_found(format!(
+            "repository '{}' is not in recent repositories",
+            req.path
+        )));
+    }
+    state.record_audit(
+        "repo.alias",
+        "user",
+        &req.path,
+        "success",
+        &format!(
+            "Updated alias={:?} color={:?}",
+            req.alias.as_deref().unwrap_or(""),
+            req.color.as_deref().unwrap_or("")
+        ),
+    );
+    Ok(list_repos(State(state)).await)
 }
 
 pub async fn pick_folder_handler(

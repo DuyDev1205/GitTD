@@ -8,10 +8,12 @@ import type {
   CommitActionResponse,
   CommitDetailResponse,
   CommitNode,
+  CompareResponse,
   ConflictFileResponse,
   DeviceCodePollResult,
   DeviceCodeStart,
   DiffResponse,
+  FileHistoryResponse,
   GpgKeyItem,
   GraphResponse,
   HealthResponse,
@@ -269,6 +271,24 @@ class GitTdApiClient {
     return { recent, active_path: raw.active_path };
   }
 
+  async setRepoAlias(
+    path: string,
+    alias: string | null,
+    color: string | null,
+  ): Promise<ReposResponse> {
+    if (this.mode === 'demo') return demoBackend.setRepoAlias(path, alias, color);
+    const raw = await this.request<{ recent: Array<RepoSummary | string>; active_path: string | null }>(
+      '/api/v1/repos/alias',
+      { method: 'POST', body: JSON.stringify({ path, alias, color }) },
+    );
+    const recent: RepoSummary[] = (raw.recent ?? []).map((item) =>
+      typeof item === 'string'
+        ? { path: item, name: item.split(/[\\/]/).filter(Boolean).pop() || item }
+        : item,
+    );
+    return { recent, active_path: raw.active_path };
+  }
+
   // --- Auto-Updater ---
 
   async checkForUpdates(): Promise<UpdateCheckResponse> {
@@ -481,6 +501,35 @@ class GitTdApiClient {
       return;
     }
     await this.request('/api/v1/git/redo', { method: 'POST', body: JSON.stringify({ repo }) });
+  }
+
+  async restoreFileFromCommit(repo: string, sha: string, path: string): Promise<void> {
+    if (this.mode === 'demo') {
+      await demoBackend.restoreFileFromCommit(sha, path);
+      return;
+    }
+    await this.request('/api/v1/git/file/restore', {
+      method: 'POST',
+      body: JSON.stringify({ repo, sha, path }),
+    });
+  }
+
+  async compareRevisions(repo: string, base: string, head: string): Promise<CompareResponse> {
+    if (this.mode === 'demo') {
+      return demoBackend.compareRevisions(base, head);
+    }
+    const qs = new URLSearchParams({ repo, base, head });
+    return this.request<CompareResponse>(`/api/v1/git/compare?${qs.toString()}`);
+  }
+
+  async getFileHistory(repo: string, path: string, limit = 100): Promise<FileHistoryResponse> {
+    if (this.mode === 'demo') {
+      return demoBackend.getFileHistory(path, limit);
+    }
+    const qs = new URLSearchParams({ repo, path, limit: String(limit) });
+    const res = await this.request<FileHistoryResponse>(`/api/v1/git/file-history?${qs.toString()}`);
+    res.commits = (res.commits ?? []).map((c) => normalizeCommitNode(c));
+    return res;
   }
 
   // --- Branches, Merges, Tags, Stashes, Remotes ---

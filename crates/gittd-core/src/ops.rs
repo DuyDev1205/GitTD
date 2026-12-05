@@ -1,7 +1,8 @@
 use crate::error::{GitError, Result};
 use crate::git::{
-    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_raw, validate_ref_name,
-    validate_ref_or_rev, validate_remote_url, validate_repo_dir, validate_text_no_nul,
+    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_raw, validate_path_arg,
+    validate_ref_name, validate_ref_or_rev, validate_remote_url, validate_repo_dir,
+    validate_text_no_nul,
 };
 use crate::repo::read_head_info;
 use serde::{Deserialize, Serialize};
@@ -1244,5 +1245,22 @@ pub async fn add_remote(repo: &Path, name: &str, url: &str) -> Result<()> {
 pub async fn remove_remote(repo: &Path, name: &str) -> Result<()> {
     validate_ref_name(name, "remote_name")?;
     run_git_in_repo(repo, &["remote", "remove", name], None, None).await?;
+    Ok(())
+}
+
+/// Restores a file in the working tree (and index) from a specific commit SHA/ref.
+pub async fn restore_file_from_commit(repo: &Path, sha: &str, path: &str) -> Result<()> {
+    let canonical = validate_repo_dir(repo).await?;
+    validate_ref_or_rev(sha, "sha")?;
+    validate_path_arg(path, "path")?;
+    ensure_within_repo(&canonical, path)?;
+
+    run_git_raw(
+        Some(&canonical),
+        &["checkout", sha, "--", path],
+        None,
+        None,
+    )
+    .await?;
     Ok(())
 }

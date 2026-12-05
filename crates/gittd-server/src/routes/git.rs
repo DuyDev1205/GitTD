@@ -5,19 +5,20 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::Json;
 use gittd_core::{
-    add_remote, checkout_branch, cherry_pick, commit_changes, create_branch, create_tag,
-    delete_branch, delete_tag, discard, fetch, get_blame, get_commit_detail, get_diff,
-    get_file_conflicts, get_graph, get_reflog, get_refs, get_status, merge, pull_then_push,
-    pull_with_mode, push, rebase, redo, remove_remote, rename_branch, reset, resolve_conflict,
-    revert, stage, stash_apply, stash_drop, stash_save, undo, unstage, FileDiff, PullMode,
-    ResetMode, StatusResponse, UndoRedoResult,
+    add_remote, checkout_branch, cherry_pick, commit_changes, compare_revisions, create_branch,
+    create_tag, delete_branch, delete_tag, discard, fetch, get_blame, get_commit_detail, get_diff,
+    get_file_conflicts, get_file_history, get_graph, get_reflog, get_refs, get_status, merge,
+    pull_then_push, pull_with_mode, push, rebase, redo, remove_remote, rename_branch, reset,
+    resolve_conflict, restore_file_from_commit, revert, stage, stash_apply, stash_drop,
+    stash_save, undo, unstage, CompareResponse, FileDiff, PullMode, ResetMode, StatusResponse,
+    UndoRedoResult,
 };
 use gittd_security::{scan_staged_git_diff, EphemeralAskpass, SecretFinding};
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{
-    BlameResponseDto, CommitDetailDto, ConflictFileResponseDto, GraphResponseDto,
-    ReflogResponseDto, RefsResponseDto,
+    BlameResponseDto, CommitDetailDto, ConflictFileResponseDto, FileHistoryResponseDto,
+    GraphResponseDto, ReflogResponseDto, RefsResponseDto,
 };
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -61,6 +62,27 @@ pub struct ReflogQuery {
 pub struct ConflictQuery {
     pub repo: String,
     pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RestoreFileRequest {
+    pub repo: String,
+    pub sha: String,
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompareQuery {
+    pub repo: String,
+    pub base: String,
+    pub head: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileHistoryQuery {
+    pub repo: String,
+    pub path: String,
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -457,6 +479,40 @@ pub async fn resolve_conflict_handler(
         "Resolved merge conflict",
     );
     Ok(Json(OkResponse { ok: true }))
+}
+
+pub async fn restore_file_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RestoreFileRequest>,
+) -> Result<Json<OkResponse>, ApiError> {
+    restore_file_from_commit(PathBuf::from(&req.repo).as_path(), &req.sha, &req.path).await?;
+    state.record_audit(
+        "git.file_restore",
+        "user",
+        &req.path,
+        "success",
+        &format!("Restored '{}' from commit {}", req.path, req.sha),
+    );
+    Ok(Json(OkResponse { ok: true }))
+}
+
+pub async fn compare_handler(
+    Query(q): Query<CompareQuery>,
+) -> Result<Json<CompareResponse>, ApiError> {
+    let res = compare_revisions(PathBuf::from(&q.repo).as_path(), &q.base, &q.head).await?;
+    Ok(Json(res))
+}
+
+pub async fn file_history_handler(
+    Query(q): Query<FileHistoryQuery>,
+) -> Result<Json<FileHistoryResponseDto>, ApiError> {
+    let res = get_file_history(
+        PathBuf::from(&q.repo).as_path(),
+        &q.path,
+        q.limit.unwrap_or(100),
+    )
+    .await?;
+    Ok(Json(FileHistoryResponseDto::from(res)))
 }
 
 pub async fn stage_handler(Json(req): Json<StageRequest>) -> Result<Json<OkResponse>, ApiError> {

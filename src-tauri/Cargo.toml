@@ -1,6 +1,6 @@
 [package]
 name = "gittd-desktop"
-version = "0.3.0"
+version = "0.4.0"
 description = "Git TD - A fast, security-first Git desktop client built in Rust"
 authors = ["Git TD Contributors"]
 license = "MIT"

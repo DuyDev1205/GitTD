@@ -23,15 +23,16 @@ pub use layout::{compute_layout, EdgeType, GraphEdge, GraphLayoutResult, LayoutI
 pub use ops::{
     add_remote, checkout_branch, cherry_pick, commit_changes, create_branch, create_tag,
     delete_branch, delete_tag, discard, fetch, merge, pull, pull_then_push, pull_with_mode, push,
-    rebase, redo, remove_remote, rename_branch, reset, revert, stage, stash_apply, stash_drop,
-    stash_save, undo, unstage, CommitResult, PullAndPushResult, PullMode, PullResult, ResetMode,
-    UndoManager, UndoRedoResult,
+    rebase, redo, remove_remote, rename_branch, reset, restore_file_from_commit, revert, stage,
+    stash_apply, stash_drop, stash_save, undo, unstage, CommitResult, PullAndPushResult, PullMode,
+    PullResult, ResetMode, UndoManager, UndoRedoResult,
 };
 pub use repo::{
-    browse_directory, clone_repo, detect_repo_state, get_blame, get_commit_detail,
-    get_commit_diffs, get_diff, get_graph, get_reflog, get_refs, get_status, git_version,
-    init_repo, open_repo, parse_blame_porcelain, parse_porcelain_v2_z, BlameLine, BlameResponse,
-    BranchInfo, BrowseResponse, CommitDetail, CommitFileChange, CommitNode, DirEntry, GpgStatus,
+    browse_directory, clone_repo, compare_revisions, detect_repo_state, get_blame,
+    get_commit_detail, get_commit_diffs, get_diff, get_file_history, get_graph, get_reflog,
+    get_refs, get_status, git_version, init_repo, open_repo, parse_blame_porcelain,
+    parse_porcelain_v2_z, BlameLine, BlameResponse, BranchInfo, BrowseResponse, CommitDetail,
+    CommitFileChange, CommitNode, CompareResponse, DirEntry, FileHistoryResponse, GpgStatus,
     GraphRef, GraphResponse, QuickPath, RefType, ReflogEntry, RefsResponse, RemoteBranchInfo,
     RemoteInfo, RepoInfo, RepoState, StashInfo, StatusEntry, StatusResponse, SubmoduleInfo,
     TagInfo, WorktreeInfo,

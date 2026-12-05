@@ -1,13 +1,14 @@
 use gittd_core::{
     add_remote, browse_directory, checkout_branch, cherry_pick, clean_display_path, clone_repo,
-    commit_changes, compute_layout, create_branch, create_tag, delete_branch, delete_tag, discard,
-    ensure_within_repo, fetch, get_blame, get_commit_detail, get_diff, get_file_conflicts,
-    get_graph, get_reflog, get_refs, get_status, git_version, init_repo, merge, open_repo,
-    parse_conflicts, parse_diff_output, parse_porcelain_v2_z, pull, pull_then_push,
-    pull_with_mode, push, rebase, redo, remove_remote, rename_branch, reset, resolve_conflict,
-    revert, run_git_raw, stage, stash_apply, stash_drop, stash_save, undo, unstage,
-    validate_arg_safe, validate_ref_name, validate_remote_url, EdgeType, GitError, GpgStatus,
-    LayoutInput, PullMode, RepoState, ResetMode, UndoManager,
+    commit_changes, compare_revisions, compute_layout, create_branch, create_tag, delete_branch,
+    delete_tag, discard, ensure_within_repo, fetch, get_blame, get_commit_detail, get_diff,
+    get_file_conflicts, get_file_history, get_graph, get_reflog, get_refs, get_status,
+    git_version, init_repo, merge, open_repo, parse_conflicts, parse_diff_output,
+    parse_porcelain_v2_z, pull, pull_then_push, pull_with_mode, push, rebase, redo,
+    remove_remote, rename_branch, reset, resolve_conflict, restore_file_from_commit, revert,
+    run_git_raw, stage, stash_apply, stash_drop, stash_save, undo, unstage, validate_arg_safe,
+    validate_ref_name, validate_remote_url, EdgeType, GitError, GpgStatus, LayoutInput, PullMode,
+    RepoState, ResetMode, UndoManager,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -800,4 +801,117 @@ async fn test_fast_forward_pull_push_rejected_behind_and_pull_then_push() {
     assert!(final_ff.updated);
     assert!(final_ff.fast_forwarded);
     assert!(clone_a.join("b2.txt").exists());
+}
+
+#[tokio::test]
+async fn test_restore_file_from_commit_compare_revisions_and_file_history() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("pro-repo");
+    setup_repo_with_user(&repo).await;
+
+    // Commit 1: original file + keep.txt (enough shared lines so rename detection triggers across c1..c3)
+    std::fs::write(
+        repo.join("notes.txt"),
+        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("keep.txt"), "keep v1\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    let c1 = commit_changes(&repo, "init notes", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    // Commit 2: modify notes.txt
+    std::fs::write(
+        repo.join("notes.txt"),
+        "line 1\nline 2 updated\nline 3\nline 4\nline 5\nline 6\n",
+    )
+    .unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    let c2 = commit_changes(&repo, "update notes", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    // Commit 3: rename notes.txt -> docs/notes_v2.md and add extra.txt
+    std::fs::create_dir_all(repo.join("docs")).unwrap();
+    run_git_raw(Some(&repo), &["mv", "notes.txt", "docs/notes_v2.md"], None, None)
+        .await
+        .unwrap();
+    std::fs::write(
+        repo.join("docs/notes_v2.md"),
+        "line 1\nline 2 updated\nline 3\nline 4\nline 5\nline 6\nline 7\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("extra.txt"), "extra 1\nextra 2\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    let c3 = commit_changes(&repo, "rename notes and add extra", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    // 1. restore_file_from_commit: restore old notes.txt from c1
+    restore_file_from_commit(&repo, &c1.sha, "notes.txt")
+        .await
+        .expect("restore notes.txt from c1");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("notes.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n"
+    );
+
+    // Security rejections on restore_file_from_commit
+    assert!(matches!(
+        restore_file_from_commit(&repo, &c1.sha, "../outside.txt").await,
+        Err(GitError::PathTraversal(_))
+    ));
+    assert!(matches!(
+        restore_file_from_commit(&repo, &c1.sha, ".git/config").await,
+        Err(GitError::PathTraversal(_))
+    ));
+    assert!(matches!(
+        restore_file_from_commit(&repo, "--orphan", "notes.txt").await,
+        Err(GitError::ArgumentInjection { .. })
+    ));
+    assert!(matches!(
+        restore_file_from_commit(&repo, &c1.sha, "-bad").await,
+        Err(GitError::ArgumentInjection { .. })
+    ));
+
+    // Clean up restored file before checking compare/history
+    let _ = unstage(&repo, Some(&["notes.txt".to_string()]), false, None).await;
+    let _ = std::fs::remove_file(repo.join("notes.txt"));
+
+    // 2. compare_revisions (c1 vs c3): includes rename + new file + exact totals
+    let cmp = compare_revisions(&repo, &c1.sha, &c3.sha).await.unwrap();
+    assert_eq!(cmp.base, c1.sha);
+    assert_eq!(cmp.head, c3.sha);
+    assert!(cmp.files.iter().any(|f| f.path == "extra.txt" && f.status == "A" && f.additions == 2));
+    assert!(cmp
+        .files
+        .iter()
+        .any(|f| f.path == "docs/notes_v2.md" && f.old_path.as_deref() == Some("notes.txt")));
+    assert_eq!(
+        cmp.total_additions,
+        cmp.files.iter().map(|f| f.additions).sum::<usize>()
+    );
+    assert_eq!(
+        cmp.total_deletions,
+        cmp.files.iter().map(|f| f.deletions).sum::<usize>()
+    );
+    assert!(matches!(
+        compare_revisions(&repo, "-bad", &c3.sha).await,
+        Err(GitError::ArgumentInjection { .. })
+    ));
+
+    // 3. get_file_history with --follow across rename!
+    let history = get_file_history(&repo, "docs/notes_v2.md", 50).await.unwrap();
+    assert_eq!(history.path, "docs/notes_v2.md");
+    assert_eq!(history.commits.len(), 3);
+    assert_eq!(history.commits[0].sha, c3.sha);
+    assert_eq!(history.commits[1].sha, c2.sha);
+    assert_eq!(history.commits[2].sha, c1.sha);
+    assert!(matches!(
+        get_file_history(&repo, "-bad", 10).await,
+        Err(GitError::ArgumentInjection { .. })
+    ));
 }

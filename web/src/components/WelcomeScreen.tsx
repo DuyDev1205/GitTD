@@ -7,12 +7,14 @@ import {
   FolderPlus,
   GitBranch,
   HardDrive,
+  Pencil,
   Play,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { QuickPath, RepoSummary } from '../types/api';
 import { GitTdLogo } from './Logo';
+import { REPO_COLOR_SWATCHES } from './TopBar';
 
 interface WelcomeScreenProps {
   recentRepos: RepoSummary[];
@@ -22,6 +24,7 @@ interface WelcomeScreenProps {
   onOpenInitModal: () => void;
   onOpenRepo: (path: string) => void;
   onRemoveRecent: (path: string) => void;
+  onSetRepoAlias: (path: string, alias: string | null, color: string | null) => Promise<void>;
   onPreviewDemo: () => void;
 }
 
@@ -33,10 +36,16 @@ export function WelcomeScreen({
   onOpenInitModal,
   onOpenRepo,
   onRemoveRecent,
+  onSetRepoAlias,
   onPreviewDemo,
 }: WelcomeScreenProps) {
   const [drives, setDrives] = useState<string[]>([]);
   const [quickPaths, setQuickPaths] = useState<QuickPath[]>([]);
+  const [editingRepo, setEditingRepo] = useState<{
+    repo: RepoSummary;
+    alias: string;
+    color: string | null;
+  } | null>(null);
 
   useEffect(() => {
     api
@@ -159,40 +168,129 @@ export function WelcomeScreen({
               </div>
             ) : (
               <div className="rounded-xl bg-panel border border-subtle divide-y divide-subtle overflow-hidden">
-                {recentRepos.map((repo) => (
-                  <div
-                    key={repo.path}
-                    onClick={() => onOpenRepo(repo.path)}
-                    className="group px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-hover cursor-pointer transition"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <FolderGit2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-primary truncate">{repo.name}</div>
-                        <div className="text-[11px] font-mono text-muted truncate">{repo.path}</div>
+                {recentRepos.map((repo) => {
+                  const displayName = repo.alias || repo.name;
+                  return (
+                    <div
+                      key={repo.path}
+                      onClick={() => onOpenRepo(repo.path)}
+                      className="group px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-hover cursor-pointer transition"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {repo.color ? (
+                          <span
+                            style={{ backgroundColor: repo.color }}
+                            className="w-3 h-3 rounded-full shrink-0"
+                          />
+                        ) : (
+                          <FolderGit2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[13.5px] font-semibold text-primary truncate">
+                              {displayName}
+                            </span>
+                            {repo.alias && (
+                              <span className="text-[10.5px] font-mono text-muted truncate">
+                                ({repo.name})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono text-muted truncate">{repo.path}</div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {repo.branch && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card text-[11px] font-mono text-secondary">
+                            <GitBranch className="w-3 h-3 text-muted" />
+                            {repo.branch}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingRepo({
+                              repo,
+                              alias: repo.alias ?? '',
+                              color: repo.color ?? null,
+                            });
+                          }}
+                          title="Edit Alias"
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-card text-muted hover:text-primary cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRemoveRecent(repo.path);
+                          }}
+                          title="Remove from recent"
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-card text-muted hover:text-rose-400 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {repo.branch && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card text-[11px] font-mono text-secondary">
-                          <GitBranch className="w-3 h-3 text-muted" />
-                          {repo.branch}
-                        </span>
-                      )}
+                  );
+                })}
+              </div>
+            )}
+
+            {editingRepo && (
+              <div className="p-3 rounded-xl bg-card border border-strong space-y-2.5 animate-modal-pop">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-primary">
+                    Edit Alias — <span className="font-mono text-muted">{editingRepo.repo.name}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingRepo(null)}
+                    className="p-0.5 text-muted hover:text-primary cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input
+                    autoFocus
+                    type="text"
+                    maxLength={64}
+                    value={editingRepo.alias}
+                    onChange={(e) => setEditingRepo({ ...editingRepo, alias: e.target.value })}
+                    placeholder="Custom alias..."
+                    className="flex-1 min-w-[160px] h-7 px-2.5 rounded-md bg-input border border-subtle text-xs text-primary"
+                  />
+                  <div className="flex items-center gap-1">
+                    {REPO_COLOR_SWATCHES.map((swatch) => (
                       <button
+                        key={swatch}
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRemoveRecent(repo.path);
-                        }}
-                        title="Remove from recent"
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-hover text-muted hover:text-rose-400 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                        onClick={() => setEditingRepo({ ...editingRepo, color: swatch })}
+                        style={{ backgroundColor: swatch }}
+                        className={`w-4 h-4 rounded-full cursor-pointer ${
+                          editingRepo.color === swatch ? 'ring-2 ring-white' : 'opacity-75 hover:opacity-100'
+                        }`}
+                      />
+                    ))}
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onSetRepoAlias(
+                        editingRepo.repo.path,
+                        editingRepo.alias.trim() || null,
+                        editingRepo.color,
+                      );
+                      setEditingRepo(null);
+                    }}
+                    className="h-7 px-3 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                  >
+                    Save
+                  </button>
+                </div>
               </div>
             )}
           </div>

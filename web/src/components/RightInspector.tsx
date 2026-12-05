@@ -10,6 +10,7 @@ import {
   FolderOpen,
   FolderTree,
   GitCommitHorizontal,
+  History,
   KeyRound,
   List,
   Minus,
@@ -32,8 +33,8 @@ import {
   dirname,
   formatFullDate,
   getInitials,
-  statusBadgeMeta,
 } from '../utils/format';
+import { DiffStatBar, FileStatusIcon } from './DiffStatBar';
 
 interface RightInspectorProps {
   width: number;
@@ -57,6 +58,8 @@ interface RightInspectorProps {
     allow_secrets?: boolean;
   }) => Promise<boolean>;
   onOpenDiff: (opts: { path: string; staged: boolean; commit?: string }) => void;
+  onOpenFileHistory: (path: string) => void;
+  onRestoreFile: (sha: string, path: string) => void;
   onOpenConflict: (path: string) => void;
   onCopySha: (sha: string) => void;
   onAbortOperation: (op: string) => void;
@@ -118,6 +121,8 @@ export function RightInspector({
   onDiscardFiles,
   onCommit,
   onOpenDiff,
+  onOpenFileHistory,
+  onRestoreFile,
   onOpenConflict,
   onCopySha,
   onAbortOperation,
@@ -306,34 +311,48 @@ export function RightInspector({
 
             <div className="divide-y divide-subtle border-t border-subtle">
               {fileViewMode === 'path' ? (
-                files.map((f) => {
-                  const badge = statusBadgeMeta(f.status);
-                  return (
-                    <div
-                      key={f.path}
-                      onClick={() => onOpenDiff({ path: f.path, staged: false, commit: commit.sha })}
-                      className="py-2 px-1 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer transition rounded"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`w-4 h-4 rounded text-[10px] font-mono font-semibold inline-flex items-center justify-center shrink-0 ${badge.colorClass}`}
-                        >
-                          {badge.label}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-primary truncate">{basename(f.path)}</div>
-                          {dirname(f.path) && (
-                            <div className="text-[10px] text-muted truncate font-mono">{dirname(f.path)}</div>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 font-mono text-[11px] shrink-0">
-                        {f.additions > 0 && <span className="text-emerald-400">+{f.additions}</span>}
-                        {f.deletions > 0 && <span className="text-rose-400">-{f.deletions}</span>}
+                files.map((f) => (
+                  <div
+                    key={f.path}
+                    onClick={() => onOpenDiff({ path: f.path, staged: false, commit: commit.sha })}
+                    className="group py-2 px-1 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer transition rounded"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileStatusIcon status={f.status} />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-primary truncate">{basename(f.path)}</div>
+                        {dirname(f.path) && (
+                          <div className="text-[10px] text-muted truncate font-mono">{dirname(f.path)}</div>
+                        )}
                       </div>
                     </div>
-                  );
-                })
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div
+                        className="hidden group-hover:flex items-center gap-0.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenFileHistory(f.path)}
+                          title="File history"
+                          className="p-1 rounded hover:bg-card text-muted hover:text-cyan-300 cursor-pointer"
+                        >
+                          <History className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRestoreFile(commit.sha, f.path)}
+                          title="Restore this file version to working tree"
+                          className="p-1 rounded hover:bg-card text-muted hover:text-emerald-300 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <DiffStatBar additions={f.additions} deletions={f.deletions} />
+                    </div>
+                  </div>
+                ))
               ) : (
                 <div className="py-1">
                   {fileTree.map((node) => (
@@ -347,6 +366,8 @@ export function RightInspector({
                         setCollapsedDirs((prev) => ({ ...prev, [dir]: !prev[dir] }))
                       }
                       onOpenDiff={onOpenDiff}
+                      onOpenFileHistory={onOpenFileHistory}
+                      onRestoreFile={onRestoreFile}
                     />
                   ))}
                 </div>
@@ -390,13 +411,13 @@ export function RightInspector({
             </div>
             <div className="divide-y divide-subtle">
               {conflictedList.map((f) => (
-                <div
-                  key={f.path}
-                  className="py-1.5 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-primary truncate">{basename(f.path)}</div>
-                    <div className="text-[10px] text-muted truncate font-mono">{f.path}</div>
+                <div key={f.path} className="py-1.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileStatusIcon status="U" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-primary truncate">{basename(f.path)}</div>
+                      <div className="text-[10px] text-muted truncate font-mono">{f.path}</div>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -478,7 +499,7 @@ export function RightInspector({
           )}
         </div>
 
-        {/* Calm Linear-style Secret Guard Banner with 2px left accent */}
+        {/* Secret Guard Banner with 2px left accent */}
         {secretFindings.length > 0 && (
           <div className="border-l-2 border-l-rose-400 bg-card/70 rounded-r-lg p-2.5 space-y-1.5">
             <div className="flex items-center justify-between">
@@ -634,6 +655,8 @@ function CommitFileTreeNode({
   collapsedDirs,
   onToggleDir,
   onOpenDiff,
+  onOpenFileHistory,
+  onRestoreFile,
 }: {
   node: FileTreeNode;
   depth: number;
@@ -641,6 +664,8 @@ function CommitFileTreeNode({
   collapsedDirs: Record<string, boolean>;
   onToggleDir: (dir: string) => void;
   onOpenDiff: (opts: { path: string; staged: boolean; commit?: string }) => void;
+  onOpenFileHistory: (path: string) => void;
+  onRestoreFile: (sha: string, path: string) => void;
 }) {
   const isDir = node.children.length > 0 && !node.file;
   const isCollapsed = collapsedDirs[node.fullPath] ?? false;
@@ -675,6 +700,8 @@ function CommitFileTreeNode({
               collapsedDirs={collapsedDirs}
               onToggleDir={onToggleDir}
               onOpenDiff={onOpenDiff}
+              onOpenFileHistory={onOpenFileHistory}
+              onRestoreFile={onRestoreFile}
             />
           ))}
       </div>
@@ -682,25 +709,40 @@ function CommitFileTreeNode({
   }
 
   const f = node.file!;
-  const badge = statusBadgeMeta(f.status);
 
   return (
     <div
       style={{ paddingLeft: `${depth * 12 + 8}px` }}
       onClick={() => onOpenDiff({ path: f.path, staged: false, commit: commitSha })}
-      className="py-1.5 pr-2 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer rounded"
+      className="group py-1.5 pr-2 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer rounded"
     >
       <div className="flex items-center gap-2 min-w-0">
-        <span
-          className={`w-4 h-4 rounded text-[9px] font-mono font-semibold inline-flex items-center justify-center shrink-0 ${badge.colorClass}`}
-        >
-          {badge.label}
-        </span>
+        <FileStatusIcon status={f.status} />
         <span className="text-xs text-primary truncate font-mono">{node.name}</span>
       </div>
-      <div className="flex items-center gap-1 font-mono text-[10px] shrink-0">
-        {f.additions > 0 && <span className="text-emerald-400">+{f.additions}</span>}
-        {f.deletions > 0 && <span className="text-rose-400">-{f.deletions}</span>}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <div
+          className="hidden group-hover:flex items-center gap-0.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => onOpenFileHistory(f.path)}
+            title="File history"
+            className="p-0.5 rounded hover:bg-card text-muted hover:text-cyan-300 cursor-pointer"
+          >
+            <History className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onRestoreFile(commitSha, f.path)}
+            title="Restore file to working tree"
+            className="p-0.5 rounded hover:bg-card text-muted hover:text-emerald-300 cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
+        </div>
+        <DiffStatBar additions={f.additions} deletions={f.deletions} />
       </div>
     </div>
   );
@@ -719,19 +761,13 @@ function WipFileRow({
   onToggleStage: () => void;
   onDiscard?: () => void;
 }) {
-  const badge = statusBadgeMeta(file.status);
   return (
     <div
       onClick={onOpenDiff}
       className="group py-1.5 px-1 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer transition rounded"
     >
       <div className="flex items-center gap-2 min-w-0">
-        <span
-          title={badge.title}
-          className={`w-4 h-4 rounded text-[10px] font-mono font-semibold inline-flex items-center justify-center shrink-0 ${badge.colorClass}`}
-        >
-          {badge.label}
-        </span>
+        <FileStatusIcon status={file.status} />
         <div className="min-w-0">
           <div className="text-xs font-medium text-primary truncate">{basename(file.path)}</div>
           {dirname(file.path) && (

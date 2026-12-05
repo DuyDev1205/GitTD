@@ -63,6 +63,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/repos/clone", post(repos::clone_repo_handler))
         .route("/repos/browse", post(repos::browse_handler))
         .route("/repos/close", post(repos::close_repo_handler))
+        .route("/repos/alias", post(repos::set_repo_alias_handler))
         .route("/repos/pick-folder", post(repos::pick_folder_handler))
         // Auto-Updater
         .route("/update/check", get(update_check_handler))
@@ -77,6 +78,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/git/reflog", get(git::reflog_handler))
         .route("/git/conflicts", get(git::conflicts_handler))
         .route("/git/conflicts/resolve", post(git::resolve_conflict_handler))
+        .route("/git/file/restore", post(git::restore_file_handler))
+        .route("/git/compare", get(git::compare_handler))
+        .route("/git/file-history", get(git::file_history_handler))
         .route("/git/stage", post(git::stage_handler))
         .route("/git/unstage", post(git::unstage_handler))
         .route("/git/discard", post(git::discard_handler))

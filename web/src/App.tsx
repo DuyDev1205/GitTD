@@ -14,6 +14,7 @@ import {
   type CommandItem,
 } from './components/Modals';
 import { PushBehindBanner } from './components/PushBehindBanner';
+import { CompareModal, FileHistoryModal, ShortcutsModal } from './components/ProModals';
 import { RightInspector } from './components/RightInspector';
 import { SecurityCenter } from './components/SecurityCenter';
 import { TopBar } from './components/TopBar';
@@ -66,9 +67,11 @@ export function App() {
 
   const [pushRejected, setPushRejected] = useState<PushRejectedInfo | null>(null);
 
-  // Resizable Pane Widths
+  // Resizable Pane Widths & Visibility
   const [sidebarWidth, setSidebarWidth] = useState(228);
   const [inspectorWidth, setInspectorWidth] = useState(340);
+  const [showSidebar, setShowSidebar] = useState(true);
+  const [showInspector, setShowInspector] = useState(true);
   const draggingRef = useRef<'left' | 'right' | null>(null);
 
   // Core Git State
@@ -109,6 +112,9 @@ export function App() {
   const [showUpdates, setShowUpdates] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [compareTarget, setCompareTarget] = useState<{ base: string; head: string } | null>(null);
+  const [fileHistoryPath, setFileHistoryPath] = useState<string | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [promptModal, setPromptModal] = useState<{
     title: string;
     placeholder: string;
@@ -161,18 +167,71 @@ export function App() {
     };
   }, []);
 
-  // Global keyboard shortcuts (Ctrl+K, Escape)
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+B, Ctrl+J, Ctrl+Z, Ctrl+Shift+Z, ?, Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setShowCommandPalette((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setShowSidebar((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setShowInspector((v) => !v);
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'z' &&
+        !isEditable &&
+        activeRepo
+      ) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          api
+            .redo(activeRepo)
+            .then(() => {
+              notify('success', 'Redid action');
+              window.dispatchEvent(new CustomEvent('gittd:refresh'));
+            })
+            .catch((err) => notify('error', err instanceof Error ? err.message : 'Redo failed'));
+        } else {
+          api
+            .undo(activeRepo)
+            .then(() => {
+              notify('success', 'Undid last action');
+              window.dispatchEvent(new CustomEvent('gittd:refresh'));
+            })
+            .catch((err) => notify('error', err instanceof Error ? err.message : 'Undo failed'));
+        }
+      } else if (e.key === '?' && !isEditable && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
       } else if (e.key === 'Escape') {
         setShowCommandPalette(false);
+        setShowShortcuts(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeRepo, notify]);
+
+  const clearRepoViewState = useCallback(() => {
+    setSelectedSha(null);
+    setCommitDetail(null);
+    setDiffTarget(null);
+    setConflictPath(null);
+    setPushRejected(null);
+    setCompareTarget(null);
+    setFileHistoryPath(null);
+    setBranchFilter(null);
   }, []);
 
   const refreshGlobal = useCallback(async () => {
@@ -196,7 +255,15 @@ export function App() {
   }, []);
 
   const refreshRepoData = useCallback(
-    async (repoPath: string, opts: { searchVal?: string; branchVal?: string | null; limitVal?: number } = {}) => {
+    async (
+      repoPath: string,
+      opts: {
+        searchVal?: string;
+        branchVal?: string | null;
+        limitVal?: number;
+        resetSelection?: boolean;
+      } = {},
+    ) => {
       const sVal = opts.searchVal !== undefined ? opts.searchVal : search;
       const bVal = opts.branchVal !== undefined ? opts.branchVal : branchFilter;
       const lVal = opts.limitVal !== undefined ? opts.limitVal : graphLimit;
@@ -214,32 +281,60 @@ export function App() {
 
       const hasWip =
         st.staged.length + st.unstaged.length + st.untracked.length + st.conflicted.length > 0;
-      if (!hasWip && g.nodes[0] && inspectorMode === 'wip' && !selectedSha) {
+      const currentShaStillValid =
+        !opts.resetSelection && !!selectedSha && g.nodes.some((n) => n.sha === selectedSha);
+
+      if (opts.resetSelection || (!currentShaStillValid && inspectorMode === 'commit')) {
+        if (hasWip) {
+          setInspectorMode('wip');
+          setSelectedSha(null);
+          setCommitDetail(null);
+        } else if (g.nodes[0]) {
+          setInspectorMode('commit');
+          setSelectedSha(g.nodes[0].sha);
+          const detail = await api.getCommitDetail(repoPath, g.nodes[0].sha).catch(() => null);
+          setCommitDetail(detail);
+        } else {
+          setInspectorMode('wip');
+          setSelectedSha(null);
+          setCommitDetail(null);
+        }
+      } else if (!hasWip && g.nodes[0] && inspectorMode === 'wip' && !selectedSha) {
         setInspectorMode('commit');
         setSelectedSha(g.nodes[0].sha);
         const detail = await api.getCommitDetail(repoPath, g.nodes[0].sha).catch(() => null);
+        setCommitDetail(detail);
+      } else if (currentShaStillValid && selectedSha) {
+        const detail = await api.getCommitDetail(repoPath, selectedSha).catch(() => null);
         if (detail) setCommitDetail(detail);
       }
     },
     [search, branchFilter, graphLimit, inspectorMode, selectedSha],
   );
 
+  useEffect(() => {
+    const onRefresh = () => {
+      if (activeRepo) refreshRepoData(activeRepo).catch(() => {});
+    };
+    window.addEventListener('gittd:refresh', onRefresh);
+    return () => window.removeEventListener('gittd:refresh', onRefresh);
+  }, [activeRepo, refreshRepoData]);
+
   const loadAllReposAndActive = useCallback(async () => {
     const r = await api.listRepos();
     setRepos(r.recent);
     const target = r.active_path || r.recent[0]?.path || null;
+    clearRepoViewState();
     setActiveRepo(target);
     if (target) {
-      await refreshRepoData(target);
+      await refreshRepoData(target, { resetSelection: true, branchVal: null, searchVal: '' });
     } else {
       setGraph(null);
       setStatus(null);
       setRefs(null);
       setSecretFindings([]);
-      setCommitDetail(null);
-      setSelectedSha(null);
     }
-  }, [refreshRepoData]);
+  }, [clearRepoViewState, refreshRepoData]);
 
   const checkUpdates = useCallback(async (quiet = false) => {
     setCheckingUpdates(true);
@@ -403,25 +498,57 @@ export function App() {
     try {
       const r = await api.closeRepo(path);
       setRepos(r.recent);
-      setPushRejected(null);
       const next = r.active_path && r.active_path !== path ? r.active_path : r.recent[0]?.path ?? null;
       if (activeRepo === path || !next) {
+        clearRepoViewState();
         setActiveRepo(next);
-        setSelectedSha(null);
         setInspectorMode('wip');
         if (next) {
-          await refreshRepoData(next);
+          await refreshRepoData(next, { resetSelection: true, branchVal: null, searchVal: '' });
         } else {
           setGraph(null);
           setStatus(null);
           setRefs(null);
           setSecretFindings([]);
-          setCommitDetail(null);
         }
       }
     } catch (e) {
       notify('error', e instanceof Error ? e.message : 'Failed to close tab');
     }
+  };
+
+  const handleSelectRepo = async (path: string) => {
+    clearRepoViewState();
+    setSearch('');
+    await api.openRepo(path);
+    setActiveRepo(path);
+    setInspectorMode('wip');
+    await refreshRepoData(path, { resetSelection: true, branchVal: null, searchVal: '' });
+  };
+
+  const handleSetRepoAlias = async (path: string, alias: string | null, color: string | null) => {
+    try {
+      const res = await api.setRepoAlias(path, alias, color);
+      setRepos(res.recent);
+      notify('success', alias ? `Renamed tab to "${alias}"` : 'Reset repository alias');
+    } catch (e) {
+      notify('error', e instanceof Error ? e.message : 'Failed to update alias');
+    }
+  };
+
+  const handleToggleFocusBranch = () => {
+    const hb = graph?.head_branch ?? status?.branch ?? null;
+    if (!hb) return;
+    setBranchFilter((curr) => (curr === hb ? null : hb));
+  };
+
+  const handleRestoreFile = async (sha: string, path: string) => {
+    if (!activeRepo) return;
+    await runGitAction(
+      'restore-file',
+      () => api.restoreFileFromCommit(activeRepo, sha, path),
+      `Restored ${path} from ${sha.slice(0, 7)}`,
+    );
   };
 
   const handlePickFolderNative = async () => {
@@ -545,6 +672,7 @@ export function App() {
         repos={repos}
         activeRepo={activeRepo}
         headBranch={graph?.head_branch ?? status?.branch ?? null}
+        branchFilter={branchFilter}
         localBranches={refs?.local_branches ?? []}
         ahead={status?.ahead ?? 0}
         behind={status?.behind ?? 0}
@@ -554,15 +682,13 @@ export function App() {
         securityStatus={securityStatus}
         secretFindingsCount={secretFindings.length}
         updateInfo={updateInfo}
-        onSelectRepo={async (path) => {
-          await api.openRepo(path);
-          setActiveRepo(path);
-          setInspectorMode('wip');
-          setSelectedSha(null);
-          setPushRejected(null);
-          await refreshRepoData(path);
-        }}
+        showSidebar={showSidebar}
+        showInspector={showInspector}
+        onToggleSidebar={() => setShowSidebar((v) => !v)}
+        onToggleInspector={() => setShowInspector((v) => !v)}
+        onSelectRepo={handleSelectRepo}
         onCloseRepo={handleCloseRepo}
+        onSetRepoAlias={handleSetRepoAlias}
         onNewTab={() => {
           if (activeRepo !== null) {
             setActiveRepo(null);
@@ -574,6 +700,7 @@ export function App() {
         onCheckoutBranch={(name) =>
           runGitAction('checkout', () => api.checkout(activeRepo!, name), `Checked out ${name}`)
         }
+        onToggleFocusBranch={handleToggleFocusBranch}
         onUndo={() => runGitAction('undo', () => api.undo(activeRepo!), 'Undid last action')}
         onRedo={() => runGitAction('redo', () => api.redo(activeRepo!), 'Redid action')}
         onFetch={() => runGitAction('fetch', () => api.remoteFetch(activeRepo!), 'Fetched all remotes')}
@@ -605,6 +732,7 @@ export function App() {
           runGitAction('stash-pop', () => api.stashApply(activeRepo!, 0, true), 'Popped latest stash')
         }
         onOpenCommandPalette={() => setShowCommandPalette(true)}
+        onOpenShortcuts={() => setShowShortcuts(true)}
         onOpenIntegrations={() => setIntegrationsTab('accounts')}
         onOpenSecurity={() => setShowSecurity(true)}
         onOpenReflog={() => setShowReflog(true)}
@@ -627,7 +755,7 @@ export function App() {
         />
       )}
 
-      {/* Main Workspace: Welcome Screen OR 3-Pane Git Client */}
+      {/* Main Workspace: Welcome Screen OR 3-Pane Git Studio */}
       <main className="flex-1 flex min-h-0 overflow-hidden">
         {activeRepo === null ? (
           <WelcomeScreen
@@ -638,15 +766,9 @@ export function App() {
             }
             onOpenCloneModal={() => setRepoModalState({ open: true, initialTab: 'clone' })}
             onOpenInitModal={() => setRepoModalState({ open: true, initialTab: 'init' })}
-            onOpenRepo={async (path) => {
-              await api.openRepo(path);
-              setActiveRepo(path);
-              setInspectorMode('wip');
-              setSelectedSha(null);
-              setPushRejected(null);
-              await refreshRepoData(path);
-            }}
+            onOpenRepo={handleSelectRepo}
             onRemoveRecent={handleCloseRepo}
+            onSetRepoAlias={handleSetRepoAlias}
             onPreviewDemo={async () => {
               api.switchToDemoMode();
               setMode('demo');
@@ -656,43 +778,47 @@ export function App() {
           />
         ) : (
           <>
-            <LeftSidebar
-              width={sidebarWidth}
-              refs={refs}
-              pullRequests={pullRequests}
-              accounts={accounts}
-              headBranch={graph?.head_branch ?? status?.branch ?? null}
-              branchFilter={branchFilter}
-              onSelectBranchFilter={setBranchFilter}
-              onCheckoutBranch={(name) =>
-                runGitAction('checkout', () => api.checkout(activeRepo!, name), `Checked out ${name}`)
-              }
-              onDeleteBranch={(name) =>
-                runGitAction('delete-branch', () => api.deleteBranch(activeRepo!, name), `Deleted branch ${name}`)
-              }
-              onMergeBranch={(name) =>
-                runGitAction('merge', () => api.merge(activeRepo!, name), `Merged ${name}`)
-              }
-              onApplyStash={(idx, pop) =>
-                runGitAction('stash-apply', () => api.stashApply(activeRepo!, idx, pop), pop ? 'Popped stash' : 'Applied stash')
-              }
-              onDropStash={(idx) =>
-                runGitAction('stash-drop', () => api.stashDrop(activeRepo!, idx), 'Dropped stash')
-              }
-              onDeleteTag={(name) =>
-                runGitAction('delete-tag', () => api.deleteTag(activeRepo!, name), `Deleted tag ${name}`)
-              }
-              onOpenCreatePr={() => setIntegrationsTab('pulls')}
-              onOpenIntegrations={() => setIntegrationsTab('pulls')}
-            />
+            {showSidebar && (
+              <>
+                <LeftSidebar
+                  width={sidebarWidth}
+                  repoPath={activeRepo}
+                  refs={refs}
+                  pullRequests={pullRequests}
+                  accounts={accounts}
+                  headBranch={graph?.head_branch ?? status?.branch ?? null}
+                  branchFilter={branchFilter}
+                  onSelectBranchFilter={setBranchFilter}
+                  onCheckoutBranch={(name) =>
+                    runGitAction('checkout', () => api.checkout(activeRepo!, name), `Checked out ${name}`)
+                  }
+                  onDeleteBranch={(name) =>
+                    runGitAction('delete-branch', () => api.deleteBranch(activeRepo!, name), `Deleted branch ${name}`)
+                  }
+                  onMergeBranch={(name) =>
+                    runGitAction('merge', () => api.merge(activeRepo!, name), `Merged ${name}`)
+                  }
+                  onApplyStash={(idx, pop) =>
+                    runGitAction('stash-apply', () => api.stashApply(activeRepo!, idx, pop), pop ? 'Popped stash' : 'Applied stash')
+                  }
+                  onDropStash={(idx) =>
+                    runGitAction('stash-drop', () => api.stashDrop(activeRepo!, idx), 'Dropped stash')
+                  }
+                  onDeleteTag={(name) =>
+                    runGitAction('delete-tag', () => api.deleteTag(activeRepo!, name), `Deleted tag ${name}`)
+                  }
+                  onOpenCreatePr={() => setIntegrationsTab('pulls')}
+                  onOpenIntegrations={() => setIntegrationsTab('pulls')}
+                />
 
-            {/* Left Resize Handle */}
-            <div
-              onMouseDown={() => {
-                draggingRef.current = 'left';
-              }}
-              className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
-            />
+                <div
+                  onMouseDown={() => {
+                    draggingRef.current = 'left';
+                  }}
+                  className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
+                />
+              </>
+            )}
 
             <CommitGraph
               graph={graph}
@@ -703,6 +829,7 @@ export function App() {
               branchFilter={branchFilter}
               onSearchChange={setSearch}
               onClearBranchFilter={() => setBranchFilter(null)}
+              onToggleFocusBranch={handleToggleFocusBranch}
               onSelectWip={() => setInspectorMode('wip')}
               onSelectCommit={handleSelectCommit}
               onLoadMore={() => {
@@ -725,7 +852,7 @@ export function App() {
               onCreateTagAt={(sha) =>
                 setPromptModal({
                   title: `Create Tag at ${sha.slice(0, 7)}`,
-                  placeholder: 'v0.2.0',
+                  placeholder: 'v0.4.0',
                   confirmLabel: 'Create Tag',
                   onConfirm: (name) =>
                     runGitAction('tag', () => api.createTag(activeRepo!, name, sha), `Created tag ${name}`),
@@ -746,64 +873,70 @@ export function App() {
               onReset={(sha, resetMode) =>
                 runGitAction('reset', () => api.reset(activeRepo!, sha, resetMode), `Reset (${resetMode}) to ${sha.slice(0, 7)}`)
               }
+              onCompareRevisions={(base, head) => setCompareTarget({ base, head })}
               onCopySha={(sha) => {
                 navigator.clipboard?.writeText(sha);
                 notify('info', `Copied SHA ${sha.slice(0, 10)}`);
               }}
             />
 
-            {/* Right Resize Handle */}
-            <div
-              onMouseDown={() => {
-                draggingRef.current = 'right';
-              }}
-              className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
-            />
+            {showInspector && (
+              <>
+                <div
+                  onMouseDown={() => {
+                    draggingRef.current = 'right';
+                  }}
+                  className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
+                />
 
-            <RightInspector
-              width={inspectorWidth}
-              mode={inspectorMode}
-              status={status}
-              commitDetail={commitDetail}
-              secretFindings={secretFindings}
-              gpgDefaultEnabled={securityStatus?.gpg_signing_enabled ?? false}
-              onSwitchToWip={() => setInspectorMode('wip')}
-              onSelectCommit={handleSelectCommit}
-              onStageFiles={(paths) => runGitAction('stage', () => api.stage(activeRepo!, { paths }))}
-              onStageAll={() => runGitAction('stage-all', () => api.stage(activeRepo!, { all: true }))}
-              onUnstageFiles={(paths) => runGitAction('unstage', () => api.unstage(activeRepo!, { paths }))}
-              onUnstageAll={() => runGitAction('unstage-all', () => api.unstage(activeRepo!, { all: true }))}
-              onDiscardFiles={(paths) =>
-                runGitAction('discard', () => api.discard(activeRepo!, { paths, include_untracked: true }), 'Discarded changes')
-              }
-              onCommit={async (payload) => {
-                if (!activeRepo) return false;
-                try {
-                  const res = await api.commit(activeRepo, payload);
-                  await refreshRepoData(activeRepo);
-                  notify('success', `Committed ${res.sha.slice(0, 7)}`);
-                  return true;
-                } catch (e) {
-                  if (e instanceof ApiError && e.secret_warnings?.length) {
-                    setSecretFindings(e.secret_warnings);
+                <RightInspector
+                  width={inspectorWidth}
+                  mode={inspectorMode}
+                  status={status}
+                  commitDetail={commitDetail}
+                  secretFindings={secretFindings}
+                  gpgDefaultEnabled={securityStatus?.gpg_signing_enabled ?? false}
+                  onSwitchToWip={() => setInspectorMode('wip')}
+                  onSelectCommit={handleSelectCommit}
+                  onStageFiles={(paths) => runGitAction('stage', () => api.stage(activeRepo!, { paths }))}
+                  onStageAll={() => runGitAction('stage-all', () => api.stage(activeRepo!, { all: true }))}
+                  onUnstageFiles={(paths) => runGitAction('unstage', () => api.unstage(activeRepo!, { paths }))}
+                  onUnstageAll={() => runGitAction('unstage-all', () => api.unstage(activeRepo!, { all: true }))}
+                  onDiscardFiles={(paths) =>
+                    runGitAction('discard', () => api.discard(activeRepo!, { paths, include_untracked: true }), 'Discarded changes')
                   }
-                  notify('error', e instanceof Error ? e.message : 'Commit failed');
-                  return false;
-                }
-              }}
-              onOpenDiff={(opts) => setDiffTarget(opts)}
-              onOpenConflict={(path) => setConflictPath(path)}
-              onCopySha={(sha) => {
-                navigator.clipboard?.writeText(sha);
-                notify('info', `Copied SHA ${sha.slice(0, 10)}`);
-              }}
-              onAbortOperation={(op) =>
-                runGitAction('abort', async () => {
-                  if (op.includes('rebasing')) await api.rebase(activeRepo!, '', { abort: true });
-                  else await api.merge(activeRepo!, '', { abort: true });
-                }, `Aborted ${op}`)
-              }
-            />
+                  onCommit={async (payload) => {
+                    if (!activeRepo) return false;
+                    try {
+                      const res = await api.commit(activeRepo, payload);
+                      await refreshRepoData(activeRepo);
+                      notify('success', `Committed ${res.sha.slice(0, 7)}`);
+                      return true;
+                    } catch (e) {
+                      if (e instanceof ApiError && e.secret_warnings?.length) {
+                        setSecretFindings(e.secret_warnings);
+                      }
+                      notify('error', e instanceof Error ? e.message : 'Commit failed');
+                      return false;
+                    }
+                  }}
+                  onOpenDiff={(opts) => setDiffTarget(opts)}
+                  onOpenFileHistory={(path) => setFileHistoryPath(path)}
+                  onRestoreFile={handleRestoreFile}
+                  onOpenConflict={(path) => setConflictPath(path)}
+                  onCopySha={(sha) => {
+                    navigator.clipboard?.writeText(sha);
+                    notify('info', `Copied SHA ${sha.slice(0, 10)}`);
+                  }}
+                  onAbortOperation={(op) =>
+                    runGitAction('abort', async () => {
+                      if (op.includes('rebasing')) await api.rebase(activeRepo!, '', { abort: true });
+                      else await api.merge(activeRepo!, '', { abort: true });
+                    }, `Aborted ${op}`)
+                  }
+                />
+              </>
+            )}
           </>
         )}
       </main>
@@ -915,6 +1048,27 @@ export function App() {
           }
         />
       )}
+
+      {compareTarget && activeRepo && (
+        <CompareModal
+          repo={activeRepo}
+          initialBase={compareTarget.base}
+          initialHead={compareTarget.head}
+          onClose={() => setCompareTarget(null)}
+          onOpenDiff={(opts) => setDiffTarget(opts)}
+        />
+      )}
+
+      {fileHistoryPath && activeRepo && (
+        <FileHistoryModal
+          repo={activeRepo}
+          path={fileHistoryPath}
+          onClose={() => setFileHistoryPath(null)}
+          onOpenDiff={(opts) => setDiffTarget(opts)}
+        />
+      )}
+
+      {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
 
       {promptModal && (
         <InputPromptModal

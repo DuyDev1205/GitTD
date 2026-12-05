@@ -8,8 +8,10 @@ import type {
   CommitActionResponse,
   CommitDetailResponse,
   CommitNode,
+  CompareResponse,
   ConflictFileResponse,
   DiffResponse,
+  FileHistoryResponse,
   GpgKeyItem,
   GraphResponse,
   HealthResponse,
@@ -713,6 +715,15 @@ class DemoBackendState {
     return this.repos();
   }
 
+  setRepoAlias(path: string, alias: string | null, color: string | null): ReposResponse {
+    const cleanAlias = alias?.trim() ? alias.trim().slice(0, 64) : null;
+    const cleanColor = color?.trim() ? color.trim() : null;
+    this.recentRepos = this.recentRepos.map((r) =>
+      r.path === path ? { ...r, alias: cleanAlias, color: cleanColor } : r,
+    );
+    return this.repos();
+  }
+
   graph(params?: { search?: string; branch?: string }): GraphResponse {
     let filtered = this.nodes;
     if (params?.branch) {
@@ -874,6 +885,47 @@ class DemoBackendState {
         message: n.summary,
         date: n.author_date,
       })),
+    };
+  }
+
+  async restoreFileFromCommit(sha: string, path: string): Promise<void> {
+    this.pushUndo(`Restore ${path} from ${sha.slice(0, 7)}`);
+    const entry = this.files[path];
+    if (entry) {
+      entry.workingContent = entry.headContent || `// Restored from ${sha.slice(0, 7)}\n`;
+    }
+    if (!this.unstaged.some((u) => u.path === path)) {
+      this.unstaged.push({ path, status: 'M', additions: 4, deletions: 2 });
+    }
+    await this.appendAudit(
+      'git.file_restore',
+      'user',
+      path,
+      'success',
+      `Restored ${path} from ${sha.slice(0, 7)}`,
+    );
+  }
+
+  compareRevisions(base: string, head: string): CompareResponse {
+    const files = [
+      { path: 'crates/gittd-core/src/layout.rs', status: 'M' as const, additions: 42, deletions: 11 },
+      { path: 'web/src/components/CommitGraph.tsx', status: 'M' as const, additions: 88, deletions: 19 },
+      { path: 'web/src/components/RightInspector.tsx', status: 'M' as const, additions: 34, deletions: 12 },
+      { path: 'crates/gittd-security/src/scanner.rs', status: 'A' as const, additions: 118, deletions: 0 },
+    ];
+    return {
+      base,
+      head,
+      files,
+      total_additions: files.reduce((acc, f) => acc + f.additions, 0),
+      total_deletions: files.reduce((acc, f) => acc + f.deletions, 0),
+    };
+  }
+
+  getFileHistory(path: string, limit = 100): FileHistoryResponse {
+    return {
+      path,
+      commits: this.nodes.slice(0, Math.min(limit, 6)),
     };
   }
 

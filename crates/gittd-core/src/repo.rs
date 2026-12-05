@@ -271,6 +271,21 @@ pub struct ReflogEntry {
     pub date: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareResponse {
+    pub base: String,
+    pub head: String,
+    pub files: Vec<CommitFileChange>,
+    pub total_additions: usize,
+    pub total_deletions: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileHistoryResponse {
+    pub path: String,
+    pub commits: Vec<CommitNode>,
+}
+
 /// Returns the installed Git CLI version string.
 pub async fn git_version() -> Result<String> {
     let out = run_git_raw(None, &["--version"], None, None).await?;
@@ -1745,4 +1760,168 @@ pub async fn get_reflog(repo: &Path, limit: usize) -> Result<Vec<ReflogEntry>> {
     }
 
     Ok(entries)
+}
+
+fn parse_diff_stats_z(numstat_bytes: &[u8], namestatus_bytes: &[u8]) -> Vec<CommitFileChange> {
+    let ns_text = String::from_utf8_lossy(namestatus_bytes);
+    let ns_tokens: Vec<&str> = ns_text.split('\0').collect();
+    let mut status_map: HashMap<String, (String, Option<String>)> = HashMap::new();
+
+    let mut i = 0;
+    while i < ns_tokens.len() {
+        let st_tok = ns_tokens[i];
+        i += 1;
+        if st_tok.is_empty() {
+            continue;
+        }
+        let st_char = st_tok.chars().next().unwrap_or('M').to_string();
+        if (st_tok.starts_with('R') || st_tok.starts_with('C')) && i + 1 < ns_tokens.len() {
+            let old_p = ns_tokens[i].to_string();
+            let new_p = ns_tokens[i + 1].to_string();
+            i += 2;
+            status_map.insert(new_p, (st_char, Some(old_p)));
+        } else if i < ns_tokens.len() {
+            let p = ns_tokens[i].to_string();
+            i += 1;
+            status_map.insert(p, (st_char, None));
+        }
+    }
+
+    let num_text = String::from_utf8_lossy(numstat_bytes);
+    let num_tokens: Vec<&str> = num_text.split('\0').collect();
+    let mut files = Vec::new();
+    let mut j = 0;
+
+    while j < num_tokens.len() {
+        let tok = num_tokens[j];
+        j += 1;
+        if tok.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = tok.splitn(3, '\t').collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let is_binary = cols[0] == "-" || cols[1] == "-";
+        let additions = cols[0].parse().unwrap_or(0);
+        let deletions = cols[1].parse().unwrap_or(0);
+
+        let (path, mut old_path) = if cols[2].is_empty() && j + 1 < num_tokens.len() {
+            let old_p = num_tokens[j].to_string();
+            let new_p = num_tokens[j + 1].to_string();
+            j += 2;
+            (new_p, Some(old_p))
+        } else {
+            (cols[2].to_string(), None)
+        };
+
+        let status = if let Some((st, st_old)) = status_map.get(&path) {
+            if old_path.is_none() {
+                old_path = st_old.clone();
+            }
+            st.clone()
+        } else if old_path.is_some() {
+            "R".to_string()
+        } else {
+            "M".to_string()
+        };
+
+        files.push(CommitFileChange {
+            path,
+            old_path,
+            status,
+            additions,
+            deletions,
+            is_binary,
+        });
+    }
+
+    files
+}
+
+/// Compares two revisions (`base` vs `head`), returning changed files and aggregate line stats.
+pub async fn compare_revisions(repo: &Path, base: &str, head: &str) -> Result<CompareResponse> {
+    let canonical = validate_repo_dir(repo).await?;
+    validate_ref_or_rev(base, "base")?;
+    validate_ref_or_rev(head, "head")?;
+
+    let numstat_args = ["diff", "--numstat", "-z", "-M", base, head, "--"];
+    let namestatus_args = ["diff", "--name-status", "-z", "-M", base, head, "--"];
+    let (numstat_res, namestatus_res) = tokio::join!(
+        run_git_raw(Some(&canonical), &numstat_args, None, None),
+        run_git_raw(Some(&canonical), &namestatus_args, None, None),
+    );
+
+    let numstat_out = numstat_res?;
+    let namestatus_out = namestatus_res?;
+    let files = parse_diff_stats_z(&numstat_out.stdout, &namestatus_out.stdout);
+    let total_additions = files.iter().map(|f| f.additions).sum();
+    let total_deletions = files.iter().map(|f| f.deletions).sum();
+
+    Ok(CompareResponse {
+        base: base.to_string(),
+        head: head.to_string(),
+        files,
+        total_additions,
+        total_deletions,
+    })
+}
+
+/// Fetches commit history for a single file (following renames via `git log --follow`).
+pub async fn get_file_history(
+    repo: &Path,
+    path: &str,
+    limit: usize,
+) -> Result<FileHistoryResponse> {
+    let canonical = validate_repo_dir(repo).await?;
+    validate_path_arg(path, "path")?;
+    let limit = limit.clamp(1, 500);
+
+    let (head_branch, head_sha, is_detached) = read_head_info(&canonical).await;
+    let ref_map = build_ref_map(&canonical, head_branch.as_deref()).await;
+
+    let n_str = limit.to_string();
+    let format_arg =
+        "--format=%x1e%H%x00%P%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cI%x00%G?%x00%GS%x00%D";
+
+    let out = match run_git_raw(
+        Some(&canonical),
+        &["log", "--follow", "-n", &n_str, format_arg, "--", path],
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(GitError::CommandFailed { ref stderr, .. })
+            if stderr.contains("does not have any commits yet")
+                || stderr.contains("bad default revision 'HEAD'") =>
+        {
+            return Ok(FileHistoryResponse {
+                path: path.to_string(),
+                commits: Vec::new(),
+            });
+        }
+        Err(e) => return Err(e),
+    };
+
+    let mut commits = parse_log_records(&out.stdout_lossy(), &ref_map, head_sha.as_deref(), is_detached);
+    let layout_inputs: Vec<LayoutInput> = commits
+        .iter()
+        .map(|n| LayoutInput {
+            sha: n.sha.clone(),
+            parents: n.parents.clone(),
+        })
+        .collect();
+    let layout = compute_layout(&layout_inputs);
+    for (node, nl) in commits.iter_mut().zip(layout.nodes) {
+        node.lane = nl.lane;
+        node.color_index = nl.color_index;
+        node.edges = nl.edges;
+    }
+
+    Ok(FileHistoryResponse {
+        path: path.to_string(),
+        commits,
+    })
 }

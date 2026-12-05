@@ -36,6 +36,10 @@ pub struct RepoSummaryDto {
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_opened: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Clone)]
@@ -121,6 +125,9 @@ impl AppState {
     pub async fn remember_repo(&self, path: String, name: String, branch: Option<String>) {
         let now = Utc::now().to_rfc3339();
         let mut recent = self.recent_repos.lock().await;
+        let existing = recent.iter().find(|r| r.path == path).cloned();
+        let alias = existing.as_ref().and_then(|r| r.alias.clone());
+        let color = existing.and_then(|r| r.color);
         recent.retain(|r| r.path != path);
         recent.insert(
             0,
@@ -129,6 +136,8 @@ impl AppState {
                 name,
                 branch,
                 last_opened: Some(now),
+                alias,
+                color,
             },
         );
         if recent.len() > 20 {
@@ -137,6 +146,53 @@ impl AppState {
         let mut active = self.active_repo.lock().await;
         *active = Some(path);
         save_recent_repos(&self.data_dir.join("recent_repos.json"), &recent, active.as_deref());
+    }
+
+    pub async fn set_repo_alias(
+        &self,
+        path: &str,
+        alias: Option<String>,
+        color: Option<String>,
+    ) -> Result<bool, String> {
+        let clean_alias = match alias.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(a) => {
+                if a.chars().count() > 64 {
+                    return Err("repo alias must be 64 characters or fewer".to_string());
+                }
+                if a.chars().any(|c| c == '\0' || c.is_control()) {
+                    return Err("repo alias contains invalid control characters".to_string());
+                }
+                Some(a)
+            }
+            None => None,
+        };
+
+        let clean_color = match color.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(c) => {
+                let valid_hex = c.starts_with('#')
+                    && matches!(c.len(), 4 | 7 | 9)
+                    && c[1..].chars().all(|ch| ch.is_ascii_hexdigit());
+                let valid_preset = matches!(
+                    c.as_str(),
+                    "emerald" | "sky" | "indigo" | "violet" | "amber" | "rose" | "cyan" | "slate"
+                );
+                if !valid_hex && !valid_preset {
+                    return Err("invalid repo color tag".to_string());
+                }
+                Some(c)
+            }
+            None => None,
+        };
+
+        let mut recent = self.recent_repos.lock().await;
+        let Some(entry) = recent.iter_mut().find(|r| r.path == path) else {
+            return Ok(false);
+        };
+        entry.alias = clean_alias;
+        entry.color = clean_color;
+        let active = self.active_repo.lock().await;
+        save_recent_repos(&self.data_dir.join("recent_repos.json"), &recent, active.as_deref());
+        Ok(true)
     }
 
     pub async fn close_repo(&self, path: &str) {

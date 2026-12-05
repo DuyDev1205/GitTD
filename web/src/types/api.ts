@@ -23,6 +23,8 @@ export interface RepoSummary {
   branch?: string;
   last_opened?: string;
   is_demo?: boolean;
+  alias?: string | null;
+  color?: string | null;
 }
 
 export interface ReposResponse {
@@ -472,4 +474,31 @@ export interface UpdateApplyResponse {
   downloaded_path?: string;
   verified_sha256?: string;
   message: string;
+}
+
+export interface CompareResponse {
+  base: string;
+  head: string;
+  files: CommitFileChange[];
+  total_additions: number;
+  total_deletions: number;
+}
+
+export interface FileHistoryResponse {
+  path: string;
+  commits: CommitNode[];
+}
+
+export interface GraphPrefs {
+  showGraph: boolean;
+  showRefs: boolean;
+  refsPlacement: 'inline' | 'column';
+  showAuthor: boolean;
+  showDate: boolean;
+  dateFormat: 'relative' | 'absolute';
+  showSha: boolean;
+  showGpgCi: boolean;
+  animations: boolean;
+  avatarNodes: boolean;
+  density: 'compact' | 'standard' | 'relaxed';
 }

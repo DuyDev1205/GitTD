@@ -225,3 +225,62 @@
   color: color-mix(in srgb, var(--rail-color) 65%, #111827) !important;
   background-color: color-mix(in srgb, var(--rail-color) 14%, #ffffff) !important;
 }
+
+/* Silky Metro-Rail & Studio UI Animations */
+@keyframes head-breathe {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes dash-flow {
+  from {
+    stroke-dashoffset: 18;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes modal-pop {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-head-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: head-breathe 2.6s ease-in-out infinite;
+}
+
+.animate-dash-flow {
+  animation: dash-flow 1.15s linear infinite;
+}
+
+.animate-modal-pop {
+  animation: modal-pop 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.rail-edge-smooth {
+  transition:
+    stroke-width 0.16s ease,
+    opacity 0.16s ease;
+}
+
+.rail-node-smooth {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
