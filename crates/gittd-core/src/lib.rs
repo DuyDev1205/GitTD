@@ -1,3 +1,5 @@
+#![allow(clippy::result_large_err)]
+
 pub mod conflict;
 pub mod diff;
 pub mod error;
@@ -20,9 +22,10 @@ pub use git::{
 pub use layout::{compute_layout, EdgeType, GraphEdge, GraphLayoutResult, LayoutInput, NodeLayout};
 pub use ops::{
     add_remote, checkout_branch, cherry_pick, commit_changes, create_branch, create_tag,
-    delete_branch, delete_tag, discard, fetch, merge, pull, push, rebase, redo, remove_remote,
-    rename_branch, reset, revert, stage, stash_apply, stash_drop, stash_save, undo, unstage,
-    CommitResult, ResetMode, UndoManager, UndoRedoResult,
+    delete_branch, delete_tag, discard, fetch, merge, pull, pull_then_push, pull_with_mode, push,
+    rebase, redo, remove_remote, rename_branch, reset, revert, stage, stash_apply, stash_drop,
+    stash_save, undo, unstage, CommitResult, PullAndPushResult, PullMode, PullResult, ResetMode,
+    UndoManager, UndoRedoResult,
 };
 pub use repo::{
     browse_directory, detect_repo_state, get_blame, get_commit_detail, get_commit_diffs, get_diff,

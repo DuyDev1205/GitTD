@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build Git TD Universal macOS .dmg (Apple Silicon aarch64 + Intel x86_64) via Tauri v2
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${GITTD_VERSION:-v0.1.0}"
+VERSION="${GITTD_VERSION:-v0.1.1}"
 DIST_DIR="${ROOT_DIR}/dist/releases"
 
 echo "==> Building Web frontend"
@@ -32,7 +32,7 @@ echo "==> Building Tauri v2 Universal macOS app & DMG"
 )
 
 mkdir -p "${DIST_DIR}"
-DMG_SRC="$(find "${ROOT_DIR}/target/universal-apple-darwin/release/bundle/dmg" -name '*.dmg' | head -n 1)"
+DMG_SRC="$(find "${ROOT_DIR}/src-tauri/target" "${ROOT_DIR}/target" -path '*/universal-apple-darwin/release/bundle/dmg/*.dmg' 2>/dev/null | head -n 1 || true)"
 if [[ -n "${DMG_SRC}" && -f "${DMG_SRC}" ]]; then
   cp -f "${DMG_SRC}" "${DIST_DIR}/Git-TD-${VERSION}-macos-universal.dmg"
   (

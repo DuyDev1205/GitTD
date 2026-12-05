@@ -13,6 +13,7 @@ import {
   RepoManagerModal,
   type CommandItem,
 } from './components/Modals';
+import { PushBehindBanner } from './components/PushBehindBanner';
 import { RightInspector } from './components/RightInspector';
 import { SecurityCenter } from './components/SecurityCenter';
 import { TopBar } from './components/TopBar';
@@ -22,7 +23,9 @@ import type {
   GraphResponse,
   HealthResponse,
   ProviderAccount,
+  PullMode,
   PullRequest,
+  PushRejectedInfo,
   RefsResponse,
   RepoSummary,
   SecretFinding,
@@ -33,6 +36,7 @@ import type {
 } from './types/api';
 
 const THEMES: ThemeName[] = ['kraken-dark', 'midnight-oled', 'crisp-light'];
+const PULL_MODES: PullMode[] = ['fast_forward_if_possible', 'fast_forward_only', 'rebase'];
 
 export function App() {
   const [booting, setBooting] = useState(true);
@@ -44,6 +48,13 @@ export function App() {
     const saved = localStorage.getItem('gittd_theme') as ThemeName | null;
     return saved && THEMES.includes(saved) ? saved : 'kraken-dark';
   });
+
+  const [pullMode, setPullMode] = useState<PullMode>(() => {
+    const saved = localStorage.getItem('gittd_pull_mode') as PullMode | null;
+    return saved && PULL_MODES.includes(saved) ? saved : 'fast_forward_if_possible';
+  });
+
+  const [pushRejected, setPushRejected] = useState<PushRejectedInfo | null>(null);
 
   // Resizable Pane Widths
   const [sidebarWidth, setSidebarWidth] = useState(258);
@@ -102,11 +113,15 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Apply Theme
+  // Apply Theme & PullMode persistence
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('gittd_theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem('gittd_pull_mode', pullMode);
+  }, [pullMode]);
 
   // Drag resize handlers
   useEffect(() => {
@@ -247,6 +262,69 @@ export function App() {
     }
   };
 
+  const handlePull = async (modeOverride?: PullMode) => {
+    if (!activeRepo) return;
+    const chosenMode = modeOverride ?? pullMode;
+    setBusyAction('pull');
+    try {
+      const res = await api.remotePull(activeRepo, { mode: chosenMode });
+      setPushRejected(null);
+      await refreshRepoData(activeRepo);
+      notify('success', res.summary || 'Pulled remote updates');
+    } catch (e) {
+      notify('error', e instanceof Error ? e.message : 'Pull failed');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePush = async (opts: { force_with_lease?: boolean } = {}) => {
+    if (!activeRepo) return;
+    setBusyAction('push');
+    try {
+      await api.remotePush(activeRepo, opts);
+      setPushRejected(null);
+      await refreshRepoData(activeRepo);
+      notify('success', opts.force_with_lease ? 'Force-pushed branch (--force-with-lease)' : 'Pushed branch to remote');
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'push_rejected_behind') {
+        const fallbackBranch = status?.branch || graph?.head_branch || 'main';
+        setPushRejected(
+          e.push_rejected ?? {
+            local_ref: `refs/heads/${fallbackBranch}`,
+            remote_ref: `refs/remotes/origin/${fallbackBranch}`,
+            remote: 'origin',
+            branch: fallbackBranch,
+            ahead: status?.ahead ?? 0,
+            behind: status?.behind ?? 1,
+            can_fast_forward: (status?.ahead ?? 0) === 0,
+          },
+        );
+        await refreshRepoData(activeRepo).catch(() => {});
+        return;
+      }
+      notify('error', e instanceof Error ? e.message : 'Push failed');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePullAndPush = async (modeOverride?: PullMode) => {
+    if (!activeRepo) return;
+    const chosenMode = modeOverride ?? pullMode;
+    setBusyAction('pull-and-push');
+    try {
+      const res = await api.remotePullAndPush(activeRepo, { mode: chosenMode });
+      setPushRejected(null);
+      await refreshRepoData(activeRepo);
+      notify('success', res.summary || 'Pulled and pushed to remote');
+    } catch (e) {
+      notify('error', e instanceof Error ? e.message : 'Pull & Push failed');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleSelectCommit = async (sha: string) => {
     if (!activeRepo) return;
     setInspectorMode('commit');
@@ -273,6 +351,7 @@ export function App() {
     }
     setSelectedSha(null);
     setInspectorMode('wip');
+    setPushRejected(null);
     await refreshGlobal();
     await loadAllReposAndActive();
   };
@@ -301,13 +380,19 @@ export function App() {
         id: 'pull',
         label: 'Git Pull Current Branch',
         category: 'Remote',
-        run: () => runGitAction('pull', () => api.remotePull(activeRepo!), 'Pulled latest changes'),
+        run: () => handlePull(),
+      },
+      {
+        id: 'pull-and-push',
+        label: 'Git Pull (Fast-Forward) & Push',
+        category: 'Remote',
+        run: () => handlePullAndPush('fast_forward_if_possible'),
       },
       {
         id: 'push',
         label: 'Git Push Current Branch',
         category: 'Remote',
-        run: () => runGitAction('push', () => api.remotePush(activeRepo!), 'Pushed to remote'),
+        run: () => handlePush(),
       },
       {
         id: 'branch',
@@ -348,7 +433,7 @@ export function App() {
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeRepo, theme],
+    [activeRepo, theme, pullMode, status, graph],
   );
 
   if (booting) {
@@ -379,6 +464,7 @@ export function App() {
           setActiveRepo(path);
           setInspectorMode('wip');
           setSelectedSha(null);
+          setPushRejected(null);
           await refreshRepoData(path);
         }}
         onOpenRepoModal={() => {
@@ -388,8 +474,11 @@ export function App() {
         onUndo={() => runGitAction('undo', () => api.undo(activeRepo!), 'Undid last action')}
         onRedo={() => runGitAction('redo', () => api.redo(activeRepo!), 'Redid action')}
         onFetch={() => runGitAction('fetch', () => api.remoteFetch(activeRepo!), 'Fetched all remotes')}
-        onPull={() => runGitAction('pull', () => api.remotePull(activeRepo!), 'Pulled remote updates')}
-        onPush={() => runGitAction('push', () => api.remotePush(activeRepo!), 'Pushed branch to remote')}
+        pullMode={pullMode}
+        onChangePullMode={setPullMode}
+        onPull={handlePull}
+        onPush={handlePush}
+        onPullAndPush={handlePullAndPush}
         onCreateBranch={() =>
           setPromptModal({
             title: 'Create New Branch',
@@ -419,6 +508,17 @@ export function App() {
         onCycleTheme={cycleTheme}
         onToggleDemoMode={handleToggleDemoMode}
       />
+
+      {pushRejected && (
+        <PushBehindBanner
+          info={pushRejected}
+          busyAction={busyAction}
+          onPullAndPush={handlePullAndPush}
+          onPullOnly={handlePull}
+          onForcePush={() => handlePush({ force_with_lease: true })}
+          onDismiss={() => setPushRejected(null)}
+        />
+      )}
 
       {/* Main 3-Pane Workspace */}
       <main className="flex-1 flex min-h-0 overflow-hidden">

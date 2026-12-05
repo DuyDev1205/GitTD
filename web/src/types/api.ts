@@ -409,3 +409,30 @@ export interface PkceStart {
   code_verifier?: string;
   redirect_uri?: string;
 }
+
+export type PullMode = 'fast_forward_if_possible' | 'fast_forward_only' | 'rebase';
+
+export interface PushRejectedInfo {
+  local_ref: string;
+  remote_ref: string;
+  remote: string;
+  branch: string;
+  ahead: number;
+  behind: number;
+  can_fast_forward: boolean;
+}
+
+export interface PullActionResponse {
+  ok: boolean;
+  fast_forwarded: boolean;
+  updated: boolean;
+  summary: string;
+}
+
+export interface PullAndPushResponse {
+  ok: boolean;
+  fast_forwarded: boolean;
+  updated: boolean;
+  pushed: boolean;
+  summary: string;
+}

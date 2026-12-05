@@ -28,6 +28,29 @@ impl ResetMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullMode {
+    #[default]
+    FastForwardIfPossible,
+    FastForwardOnly,
+    Rebase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullResult {
+    pub fast_forwarded: bool,
+    pub updated: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullAndPushResult {
+    pub pull: PullResult,
+    pub pushed: bool,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitResult {
     pub sha: String,
@@ -927,14 +950,35 @@ pub async fn fetch(
     Ok(())
 }
 
-/// Pulls updates from remote/branch, optionally rebasing and using `askpass_env`.
-pub async fn pull(
+async fn resolve_branch_remote(repo: &Path, branch: Option<&str>) -> String {
+    if let Some(b) = branch {
+        let key = format!("branch.{b}.remote");
+        if let Ok(out) = run_git_raw(Some(repo), &["config", "--get", &key], None, None).await {
+            let val = out.stdout_lossy().trim().to_string();
+            if !val.is_empty() {
+                return val;
+            }
+        }
+    }
+    "origin".to_string()
+}
+
+fn is_non_fast_forward_rejection(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("fetch first")
+        || lower.contains("tip of your current branch is behind")
+        || lower.contains("updates were rejected")
+        || lower.contains("non-fast-forward")
+}
+
+/// Pulls updates from remote/branch using the specified `PullMode`, returning fast-forward metadata.
+pub async fn pull_with_mode(
     repo: &Path,
     remote: Option<&str>,
     branch: Option<&str>,
-    rebase: bool,
+    mode: PullMode,
     askpass_env: Option<&HashMap<String, String>>,
-) -> Result<()> {
+) -> Result<PullResult> {
     if let Some(r) = remote {
         validate_ref_name(r, "remote")?;
     }
@@ -943,22 +987,101 @@ pub async fn pull(
     }
     let canonical = validate_repo_dir(repo).await?;
 
+    let before_head = run_git_raw(Some(&canonical), &["rev-parse", "--verify", "HEAD"], None, None)
+        .await
+        .ok()
+        .map(|o| o.stdout_lossy().trim().to_string());
+
+    let resolved_remote = match (remote, branch) {
+        (Some(r), _) => Some(r.to_string()),
+        (None, Some(b)) => Some(resolve_branch_remote(&canonical, Some(b)).await),
+        (None, None) => None,
+    };
+
     let mut args = vec!["pull"];
-    if rebase {
-        args.push("--rebase");
+    match mode {
+        PullMode::FastForwardIfPossible => {
+            args.push("--ff");
+            args.push("--no-edit");
+        }
+        PullMode::FastForwardOnly => {
+            args.push("--ff-only");
+        }
+        PullMode::Rebase => {
+            args.push("--rebase");
+        }
     }
-    if let Some(r) = remote {
-        args.push(r);
+
+    if let Some(ref r) = resolved_remote {
+        args.push(r.as_str());
         if let Some(b) = branch {
             args.push(b);
         }
     }
 
-    run_git_raw(Some(&canonical), &args, askpass_env, None).await?;
+    let out = run_git_raw(Some(&canonical), &args, askpass_env, None).await?;
+    let out_text = out.stdout_lossy();
+
+    let after_head = run_git_raw(Some(&canonical), &["rev-parse", "--verify", "HEAD"], None, None)
+        .await
+        .ok()
+        .map(|o| o.stdout_lossy().trim().to_string());
+    let fetch_head = run_git_raw(
+        Some(&canonical),
+        &["rev-parse", "--verify", "FETCH_HEAD"],
+        None,
+        None,
+    )
+    .await
+    .ok()
+    .map(|o| o.stdout_lossy().trim().to_string());
+
+    let updated = before_head != after_head;
+    let fast_forwarded = updated
+        && (mode == PullMode::FastForwardOnly
+            || out_text.contains("Fast-forward")
+            || (fetch_head.is_some() && fetch_head == after_head));
+
+    let short_sha = after_head
+        .as_deref()
+        .map(|s| s.chars().take(7).collect::<String>())
+        .unwrap_or_default();
+
+    let summary = if !updated {
+        "Already up to date.".to_string()
+    } else if fast_forwarded {
+        format!("Fast-forwarded to {short_sha}.")
+    } else if mode == PullMode::Rebase {
+        format!("Rebased onto {short_sha}.")
+    } else {
+        format!("Merged remote changes into {short_sha}.")
+    };
+
+    Ok(PullResult {
+        fast_forwarded,
+        updated,
+        summary,
+    })
+}
+
+/// Pulls updates from remote/branch, optionally rebasing and using `askpass_env`.
+pub async fn pull(
+    repo: &Path,
+    remote: Option<&str>,
+    branch: Option<&str>,
+    rebase: bool,
+    askpass_env: Option<&HashMap<String, String>>,
+) -> Result<()> {
+    let mode = if rebase {
+        PullMode::Rebase
+    } else {
+        PullMode::FastForwardIfPossible
+    };
+    pull_with_mode(repo, remote, branch, mode, askpass_env).await?;
     Ok(())
 }
 
-/// Pushes to remote/branch, supporting `--force-with-lease`, `-u`, `--tags`, and `askpass_env`.
+/// Pushes to remote/branch, returning `GitError::PushRejectedBehind` when rejected as non-fast-forward.
 pub async fn push(
     repo: &Path,
     remote: Option<&str>,
@@ -976,6 +1099,12 @@ pub async fn push(
     }
     let canonical = validate_repo_dir(repo).await?;
 
+    let resolved_remote_for_branch = match (remote, branch) {
+        (Some(r), _) => Some(r.to_string()),
+        (None, Some(b)) => Some(resolve_branch_remote(&canonical, Some(b)).await),
+        (None, None) => None,
+    };
+
     let mut args = vec!["push"];
     if force_with_lease {
         args.push("--force-with-lease");
@@ -986,15 +1115,119 @@ pub async fn push(
     if tags {
         args.push("--tags");
     }
-    if let Some(r) = remote {
-        args.push(r);
+    if let Some(ref r) = resolved_remote_for_branch {
+        args.push(r.as_str());
         if let Some(b) = branch {
             args.push(b);
         }
     }
 
-    run_git_raw(Some(&canonical), &args, askpass_env, None).await?;
-    Ok(())
+    match run_git_raw(Some(&canonical), &args, askpass_env, None).await {
+        Ok(_) => Ok(()),
+        Err(GitError::CommandFailed { ref stderr, .. })
+            if !force_with_lease && is_non_fast_forward_rejection(stderr) =>
+        {
+            let resolved_branch = match branch {
+                Some(b) => b.to_string(),
+                None => read_head_info(&canonical)
+                    .await
+                    .0
+                    .unwrap_or_else(|| "HEAD".to_string()),
+            };
+            let resolved_remote = match remote {
+                Some(r) => r.to_string(),
+                None => resolve_branch_remote(&canonical, Some(&resolved_branch)).await,
+            };
+
+            // Refresh remote tracking ref so ahead/behind counts are accurate.
+            let _ = run_git_raw(
+                Some(&canonical),
+                &["fetch", &resolved_remote],
+                askpass_env,
+                None,
+            )
+            .await;
+
+            let local_ref = format!("refs/heads/{resolved_branch}");
+            let remote_ref = format!("refs/remotes/{resolved_remote}/{resolved_branch}");
+            let range = format!("{local_ref}...{remote_ref}");
+
+            let (ahead, behind) = match run_git_raw(
+                Some(&canonical),
+                &["rev-list", "--left-right", "--count", &range],
+                None,
+                None,
+            )
+            .await
+            {
+                Ok(cnt_out) => {
+                    let s = cnt_out.stdout_lossy();
+                    let mut parts = s.split_whitespace();
+                    let a = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                    let b = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
+                    (a, b)
+                }
+                Err(_) => (0, 1),
+            };
+
+            let can_fast_forward = ahead == 0 && behind > 0;
+            let message = format!(
+                "'{local_ref}' is behind '{remote_ref}'. Update your branch by doing a Pull."
+            );
+            Err(GitError::PushRejectedBehind {
+                local_ref,
+                remote_ref,
+                remote: resolved_remote,
+                branch: resolved_branch,
+                ahead,
+                behind,
+                can_fast_forward,
+                message,
+            })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Pulls using `mode`, verifies no merge conflicts exist, and then pushes to remote.
+pub async fn pull_then_push(
+    repo: &Path,
+    remote: Option<&str>,
+    branch: Option<&str>,
+    mode: PullMode,
+    set_upstream: bool,
+    tags: bool,
+    askpass_env: Option<&HashMap<String, String>>,
+) -> Result<PullAndPushResult> {
+    let pull_res = pull_with_mode(repo, remote, branch, mode, askpass_env).await?;
+    let canonical = validate_repo_dir(repo).await?;
+
+    let unmerged = run_git_raw(
+        Some(&canonical),
+        &["diff", "--name-only", "--diff-filter=U"],
+        None,
+        None,
+    )
+    .await?;
+    let conflict_files = unmerged.stdout_lossy();
+    if !conflict_files.trim().is_empty() {
+        return Err(GitError::CommandFailed {
+            command: "pull_then_push".to_string(),
+            code: None,
+            stderr: format!(
+                "Pull left unmerged conflicts: {}",
+                conflict_files.trim().replace('\n', ", ")
+            ),
+        });
+    }
+
+    push(repo, remote, branch, false, set_upstream, tags, askpass_env).await?;
+
+    Ok(PullAndPushResult {
+        summary: format!("{} Pushed to remote.", pull_res.summary),
+        pull: pull_res,
+        pushed: true,
+    })
 }
 
 /// Adds a named remote with URL validation.

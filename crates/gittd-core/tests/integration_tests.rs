@@ -3,11 +3,11 @@ use gittd_core::{
     compute_layout, create_branch, create_tag, delete_branch, delete_tag, discard,
     ensure_within_repo, fetch, get_blame, get_commit_detail, get_diff, get_file_conflicts,
     get_graph, get_reflog, get_refs, get_status, git_version, init_repo, merge, open_repo,
-    parse_conflicts, parse_diff_output, parse_porcelain_v2_z, pull, push, rebase, redo,
-    remove_remote, rename_branch, reset, resolve_conflict, revert, run_git_raw, stage,
-    stash_apply, stash_drop, stash_save, undo, unstage, validate_arg_safe, validate_ref_name,
-    validate_remote_url, EdgeType, GitError, GpgStatus, LayoutInput, RepoState, ResetMode,
-    UndoManager,
+    parse_conflicts, parse_diff_output, parse_porcelain_v2_z, pull, pull_then_push,
+    pull_with_mode, push, rebase, redo, remove_remote, rename_branch, reset, resolve_conflict,
+    revert, run_git_raw, stage, stash_apply, stash_drop, stash_save, undo, unstage,
+    validate_arg_safe, validate_ref_name, validate_remote_url, EdgeType, GitError, GpgStatus,
+    LayoutInput, PullMode, RepoState, ResetMode, UndoManager,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -563,4 +563,175 @@ async fn test_rebase_cherry_pick_rename_and_remote_fetch_pull_push() {
     assert!(json.get("nodes").is_some());
     assert!(json.get("max_lanes").is_some());
     assert_eq!(json["repo_state"], "clean");
+}
+
+#[tokio::test]
+async fn test_fast_forward_pull_push_rejected_behind_and_pull_then_push() {
+    let tmp = TempDir::new().unwrap();
+    let bare = tmp.path().join("bare.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    run_git_raw(Some(&bare), &["init", "--bare", "-b", "main"], None, None)
+        .await
+        .unwrap();
+
+    // Clone A creates initial commit and pushes
+    let clone_a = tmp.path().join("clone-a");
+    clone_repo(&bare.to_string_lossy(), &clone_a, None, None).await.unwrap();
+    run_git_raw(Some(&clone_a), &["config", "user.name", "Alice"], None, None)
+        .await
+        .unwrap();
+    run_git_raw(Some(&clone_a), &["config", "user.email", "alice@gittd.dev"], None, None)
+        .await
+        .unwrap();
+    run_git_raw(Some(&clone_a), &["checkout", "-b", "main"], None, None)
+        .await
+        .unwrap();
+    std::fs::write(clone_a.join("shared.txt"), "initial\n").unwrap();
+    stage(&clone_a, None, true, None).await.unwrap();
+    commit_changes(&clone_a, "initial", None, false, Some(false), None)
+        .await
+        .unwrap();
+    push(&clone_a, Some("origin"), Some("main"), false, true, false, None)
+        .await
+        .unwrap();
+
+    // Clone B clones from bare
+    let clone_b = tmp.path().join("clone-b");
+    clone_repo(&bare.to_string_lossy(), &clone_b, None, None).await.unwrap();
+    run_git_raw(Some(&clone_b), &["config", "user.name", "Bob"], None, None)
+        .await
+        .unwrap();
+    run_git_raw(Some(&clone_b), &["config", "user.email", "bob@gittd.dev"], None, None)
+        .await
+        .unwrap();
+
+    // (a) Clone A pushes a commit; Clone B does pull_with_mode(FastForwardIfPossible) -> fast_forwarded == true
+    std::fs::write(clone_a.join("a1.txt"), "from alice 1\n").unwrap();
+    stage(&clone_a, None, true, None).await.unwrap();
+    commit_changes(&clone_a, "alice 1", None, false, Some(false), None)
+        .await
+        .unwrap();
+    push(&clone_a, Some("origin"), Some("main"), false, false, false, None)
+        .await
+        .unwrap();
+
+    let ff_res = pull_with_mode(&clone_b, None, None, PullMode::FastForwardIfPossible, None)
+        .await
+        .unwrap();
+    assert!(ff_res.updated);
+    assert!(ff_res.fast_forwarded);
+    assert!(clone_b.join("a1.txt").exists());
+
+    // Already up-to-date pull reports updated == false
+    let noop_res = pull_with_mode(&clone_b, Some("origin"), Some("main"), PullMode::FastForwardOnly, None)
+        .await
+        .unwrap();
+    assert!(!noop_res.updated);
+    assert!(!noop_res.fast_forwarded);
+
+    // (b) Clone A pushes again; Clone B commits locally on a separate file and attempts push -> PushRejectedBehind
+    std::fs::write(clone_a.join("a2.txt"), "from alice 2\n").unwrap();
+    stage(&clone_a, None, true, None).await.unwrap();
+    commit_changes(&clone_a, "alice 2", None, false, Some(false), None)
+        .await
+        .unwrap();
+    push(&clone_a, Some("origin"), Some("main"), false, false, false, None)
+        .await
+        .unwrap();
+
+    std::fs::write(clone_b.join("b1.txt"), "from bob 1\n").unwrap();
+    stage(&clone_b, None, true, None).await.unwrap();
+    commit_changes(&clone_b, "bob 1", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    let push_err = push(&clone_b, Some("origin"), Some("main"), false, false, false, None)
+        .await
+        .expect_err("push while behind must return PushRejectedBehind");
+    match push_err {
+        GitError::PushRejectedBehind {
+            local_ref,
+            remote_ref,
+            remote,
+            branch,
+            ahead,
+            behind,
+            can_fast_forward,
+            ..
+        } => {
+            assert_eq!(local_ref, "refs/heads/main");
+            assert_eq!(remote_ref, "refs/remotes/origin/main");
+            assert_eq!(remote, "origin");
+            assert_eq!(branch, "main");
+            assert_eq!(ahead, 1);
+            assert_eq!(behind, 1);
+            assert!(!can_fast_forward);
+        }
+        other => panic!("expected PushRejectedBehind, got: {other:?}"),
+    }
+
+    // (c1) pull_then_push with FastForwardIfPossible (merges diverged commits & pushes cleanly)
+    let ptp_merge = pull_then_push(
+        &clone_b,
+        Some("origin"),
+        Some("main"),
+        PullMode::FastForwardIfPossible,
+        false,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(ptp_merge.pull.updated);
+    assert!(!ptp_merge.pull.fast_forwarded);
+    assert!(ptp_merge.pushed);
+
+    // Sync Clone A, push another commit from A, commit in B, and test (c2) pull_then_push with PullMode::Rebase
+    pull_with_mode(&clone_a, Some("origin"), Some("main"), PullMode::FastForwardOnly, None)
+        .await
+        .unwrap();
+    assert!(clone_a.join("b1.txt").exists());
+
+    std::fs::write(clone_a.join("a3.txt"), "from alice 3\n").unwrap();
+    stage(&clone_a, None, true, None).await.unwrap();
+    commit_changes(&clone_a, "alice 3", None, false, Some(false), None)
+        .await
+        .unwrap();
+    push(&clone_a, Some("origin"), Some("main"), false, false, false, None)
+        .await
+        .unwrap();
+
+    std::fs::write(clone_b.join("b2.txt"), "from bob 2\n").unwrap();
+    stage(&clone_b, None, true, None).await.unwrap();
+    commit_changes(&clone_b, "bob 2", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    let push_err2 = push(&clone_b, None, None, false, false, false, None)
+        .await
+        .expect_err("push while behind must fail again");
+    assert!(matches!(push_err2, GitError::PushRejectedBehind { behind: 1, ahead: 1, .. }));
+
+    let ptp_rebase = pull_then_push(
+        &clone_b,
+        None,
+        None,
+        PullMode::Rebase,
+        false,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(ptp_rebase.pull.updated);
+    assert!(!ptp_rebase.pull.fast_forwarded);
+    assert!(ptp_rebase.pushed);
+
+    // Clone A fast-forwards to verify Bob's rebased commit landed on bare remote
+    let final_ff = pull_with_mode(&clone_a, Some("origin"), Some("main"), PullMode::FastForwardOnly, None)
+        .await
+        .unwrap();
+    assert!(final_ff.updated);
+    assert!(final_ff.fast_forwarded);
+    assert!(clone_a.join("b2.txt").exists());
 }

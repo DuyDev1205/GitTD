@@ -16,7 +16,11 @@ import type {
   IssueItem,
   ProviderAccount,
   ProviderKind,
+  PullActionResponse,
+  PullAndPushResponse,
+  PullMode,
   PullRequest,
+  PushRejectedInfo,
   ReflogResponse,
   RefsResponse,
   RemoteInfo,
@@ -1244,6 +1248,85 @@ class DemoBackendState {
       s.index = i;
       s.ref_name = `stash@{${i}}`;
     });
+  }
+
+  async pull(mode: PullMode = 'fast_forward_if_possible', remote = 'origin'): Promise<PullActionResponse> {
+    const hadBehind = this.behind > 0;
+    this.behind = 0;
+    if (this.headBranch) {
+      const br = this.localBranches.find((b) => b.name === this.headBranch);
+      if (br) br.behind = 0;
+    }
+    const modeLabel =
+      mode === 'rebase'
+        ? 'Rebased onto upstream'
+        : mode === 'fast_forward_only'
+          ? 'Fast-forwarded (--ff-only)'
+          : 'Fast-forwarded';
+    const summary = hadBehind ? `${modeLabel} from ${remote}` : 'Already up to date';
+    await this.appendAudit('remote.pull', 'user', remote, 'success', `${summary} (${mode})`);
+    return {
+      ok: true,
+      fast_forwarded: hadBehind && mode !== 'rebase',
+      updated: hadBehind,
+      summary,
+    };
+  }
+
+  async push(opts: { remote?: string; branch?: string; force_with_lease?: boolean } = {}): Promise<void> {
+    const remote = opts.remote || 'origin';
+    const branch = opts.branch || this.headBranch || 'main';
+    if (this.behind > 0 && !opts.force_with_lease) {
+      const info: PushRejectedInfo = {
+        local_ref: `refs/heads/${branch}`,
+        remote_ref: `refs/remotes/${remote}/${branch}`,
+        remote,
+        branch,
+        ahead: this.ahead,
+        behind: this.behind,
+        can_fast_forward: this.ahead === 0,
+      };
+      const err = new Error(
+        `'${info.local_ref}' is behind '${info.remote_ref}'. Update your branch by doing a Pull.`,
+      ) as Error & { status?: number; code?: string; push_rejected?: PushRejectedInfo };
+      err.status = 409;
+      err.code = 'push_rejected_behind';
+      err.push_rejected = info;
+      throw err;
+    }
+    this.ahead = 0;
+    this.behind = 0;
+    if (this.headBranch) {
+      const br = this.localBranches.find((b) => b.name === this.headBranch);
+      if (br) {
+        br.ahead = 0;
+        br.behind = 0;
+      }
+    }
+    await this.appendAudit(
+      'remote.push',
+      'user',
+      `${remote}/${branch}`,
+      'success',
+      opts.force_with_lease ? 'Force-pushed (--force-with-lease)' : 'Pushed commits to remote',
+    );
+  }
+
+  async pullAndPush(
+    mode: PullMode = 'fast_forward_if_possible',
+    remote = 'origin',
+    branch?: string,
+  ): Promise<PullAndPushResponse> {
+    const pullRes = await this.pull(mode, remote);
+    await this.push({ remote, branch });
+    await this.appendAudit('remote.pull_and_push', 'user', remote, 'success', `Pulled (${mode}) and pushed`);
+    return {
+      ok: true,
+      fast_forwarded: pullRes.fast_forwarded,
+      updated: pullRes.updated,
+      pushed: true,
+      summary: `${pullRes.summary} and pushed to ${remote}`,
+    };
   }
 
   securityStatus(): SecurityStatusResponse {

@@ -94,6 +94,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/git/stash/drop", post(git::stash_drop_handler))
         .route("/git/remote/fetch", post(git::remote_fetch_handler))
         .route("/git/remote/pull", post(git::remote_pull_handler))
+        .route(
+            "/git/remote/pull-and-push",
+            post(git::remote_pull_and_push_handler),
+        )
         .route("/git/remote/push", post(git::remote_push_handler))
         .route("/git/remote/add", post(git::remote_add_handler))
         .route("/git/remote/remove", post(git::remote_remove_handler))

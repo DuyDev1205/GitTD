@@ -1,8 +1,11 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Check,
+  ChevronDown,
   Command,
   FolderGit2,
   GitBranch,
@@ -22,6 +25,7 @@ import {
 import type {
   AppMode,
   ProviderAccount,
+  PullMode,
   RepoSummary,
   SecurityStatusResponse,
   ThemeName,
@@ -45,8 +49,11 @@ interface TopBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onFetch: () => void;
-  onPull: () => void;
-  onPush: () => void;
+  pullMode: PullMode;
+  onChangePullMode: (mode: PullMode) => void;
+  onPull: (mode?: PullMode) => void;
+  onPush: (opts?: { force_with_lease?: boolean }) => void;
+  onPullAndPush: (mode: PullMode) => void;
   onCreateBranch: () => void;
   onStash: () => void;
   onPopStash: () => void;
@@ -81,8 +88,11 @@ export function TopBar({
   onUndo,
   onRedo,
   onFetch,
+  pullMode,
+  onChangePullMode,
   onPull,
   onPush,
+  onPullAndPush,
   onCreateBranch,
   onStash,
   onPopStash,
@@ -94,6 +104,43 @@ export function TopBar({
   onToggleDemoMode,
 }: TopBarProps) {
   const vaultUnlocked = securityStatus?.vault_unlocked ?? false;
+  const [openMenu, setOpenMenu] = useState<'pull' | 'push' | null>(null);
+  const clusterRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (clusterRef.current && !clusterRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const pullOptions: Array<{ mode: PullMode; label: string; desc: string }> = [
+    {
+      mode: 'fast_forward_if_possible',
+      label: 'Pull (fast-forward if possible)',
+      desc: 'Default GitKraken-style pull (--ff)',
+    },
+    {
+      mode: 'fast_forward_only',
+      label: 'Pull (fast-forward only)',
+      desc: 'Abort if branches diverged (--ff-only)',
+    },
+    {
+      mode: 'rebase',
+      label: 'Pull (rebase)',
+      desc: 'Replay local commits on top (--rebase)',
+    },
+  ];
 
   return (
     <header className="h-12 bg-panel border-b border-subtle flex items-center justify-between px-3 gap-2 select-none shrink-0">
@@ -159,7 +206,10 @@ export function TopBar({
       </div>
 
       {/* Center: Git Action Cluster */}
-      <div className="flex items-center gap-1 bg-canvas/70 border border-subtle rounded-lg p-1 shrink-0">
+      <div
+        ref={clusterRef}
+        className="flex items-center gap-1 bg-canvas/70 border border-subtle rounded-lg p-1 shrink-0"
+      >
         <ToolbarBtn icon={<Undo2 className="w-3.5 h-3.5" />} label="Undo" onClick={onUndo} title="Undo last action" />
         <ToolbarBtn icon={<Redo2 className="w-3.5 h-3.5" />} label="Redo" onClick={onRedo} title="Redo last action" />
         <div className="w-px h-4 bg-subtle mx-0.5" />
@@ -169,22 +219,117 @@ export function TopBar({
           onClick={onFetch}
           disabled={!!busyAction}
         />
-        <ToolbarBtn
-          icon={<ArrowDownToLine className="w-3.5 h-3.5 text-cyan-400" />}
-          label="Pull"
-          badge={behind > 0 ? behind : undefined}
-          badgeTone="cyan"
-          onClick={onPull}
-          disabled={!!busyAction}
-        />
-        <ToolbarBtn
-          icon={<ArrowUpFromLine className="w-3.5 h-3.5 text-emerald-400" />}
-          label="Push"
-          badge={ahead > 0 ? ahead : undefined}
-          badgeTone="emerald"
-          onClick={onPush}
-          disabled={!!busyAction}
-        />
+
+        {/* Split Pull Button */}
+        <div className="relative flex items-center">
+          <ToolbarBtn
+            icon={<ArrowDownToLine className="w-3.5 h-3.5 text-cyan-400" />}
+            label="Pull"
+            badge={behind > 0 ? behind : undefined}
+            badgeTone="cyan"
+            onClick={() => onPull(pullMode)}
+            disabled={!!busyAction}
+            title={`Pull (${pullMode.replace(/_/g, ' ')})`}
+          />
+          <button
+            type="button"
+            disabled={!!busyAction}
+            onClick={() => setOpenMenu((m) => (m === 'pull' ? null : 'pull'))}
+            title="Choose Pull mode"
+            className="px-1 py-1 rounded-r-md text-secondary hover:text-primary hover:bg-hover disabled:opacity-45 cursor-pointer"
+          >
+            <ChevronDown className="w-3 h-3" />
+          </button>
+
+          {openMenu === 'pull' && (
+            <div className="absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs">
+              <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-muted border-b border-subtle">
+                Pull Strategy
+              </div>
+              {pullOptions.map((opt) => {
+                const active = opt.mode === pullMode;
+                return (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    onClick={() => {
+                      onChangePullMode(opt.mode);
+                      setOpenMenu(null);
+                      onPull(opt.mode);
+                    }}
+                    className="w-full px-3 py-2 flex items-start justify-between gap-2 text-left hover:bg-hover cursor-pointer"
+                  >
+                    <div>
+                      <div className={`font-medium ${active ? 'text-cyan-300' : 'text-primary'}`}>
+                        {opt.label}
+                      </div>
+                      <div className="text-[10px] text-muted">{opt.desc}</div>
+                    </div>
+                    {active && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Split Push Button */}
+        <div className="relative flex items-center">
+          <ToolbarBtn
+            icon={<ArrowUpFromLine className="w-3.5 h-3.5 text-emerald-400" />}
+            label="Push"
+            badge={ahead > 0 ? ahead : undefined}
+            badgeTone="emerald"
+            onClick={() => onPush()}
+            disabled={!!busyAction}
+            title="Push current branch"
+          />
+          <button
+            type="button"
+            disabled={!!busyAction}
+            onClick={() => setOpenMenu((m) => (m === 'push' ? null : 'push'))}
+            title="Push options"
+            className="px-1 py-1 rounded-r-md text-secondary hover:text-primary hover:bg-hover disabled:opacity-45 cursor-pointer"
+          >
+            <ChevronDown className="w-3 h-3" />
+          </button>
+
+          {openMenu === 'push' && (
+            <div className="absolute left-0 top-full mt-1.5 z-50 w-60 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenu(null);
+                  onPush();
+                }}
+                className="w-full px-3 py-2 text-left hover:bg-hover text-primary font-medium cursor-pointer"
+              >
+                Push
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenu(null);
+                  onPullAndPush('fast_forward_if_possible');
+                }}
+                className="w-full px-3 py-2 text-left hover:bg-hover text-emerald-300 font-medium cursor-pointer"
+              >
+                Pull (fast-forward) &amp; Push
+              </button>
+              <div className="my-1 border-t border-subtle" />
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenu(null);
+                  onPush({ force_with_lease: true });
+                }}
+                className="w-full px-3 py-2 text-left hover:bg-hover text-rose-300 font-medium cursor-pointer"
+              >
+                Force Push (--force-with-lease)
+              </button>
+            </div>
+          )}
+        </div>
         <div className="w-px h-4 bg-subtle mx-0.5" />
         <ToolbarBtn
           icon={<GitBranch className="w-3.5 h-3.5 text-violet-400" />}

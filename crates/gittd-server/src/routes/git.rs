@@ -7,9 +7,10 @@ use axum::Json;
 use gittd_core::{
     add_remote, checkout_branch, cherry_pick, commit_changes, create_branch, create_tag,
     delete_branch, delete_tag, discard, fetch, get_blame, get_commit_detail, get_diff,
-    get_file_conflicts, get_graph, get_reflog, get_refs, get_status, merge, pull, push, rebase,
-    redo, remove_remote, rename_branch, reset, resolve_conflict, revert, stage, stash_apply,
-    stash_drop, stash_save, undo, unstage, FileDiff, ResetMode, StatusResponse, UndoRedoResult,
+    get_file_conflicts, get_graph, get_reflog, get_refs, get_status, merge, pull_then_push,
+    pull_with_mode, push, rebase, redo, remove_remote, rename_branch, reset, resolve_conflict,
+    revert, stage, stash_apply, stash_drop, stash_save, undo, unstage, FileDiff, PullMode,
+    ResetMode, StatusResponse, UndoRedoResult,
 };
 use gittd_security::{scan_staged_git_diff, EphemeralAskpass, SecretFinding};
 use serde::{Deserialize, Serialize};
@@ -266,9 +267,40 @@ pub struct RemotePullRequest {
     pub repo: String,
     pub remote: Option<String>,
     pub branch: Option<String>,
+    pub mode: Option<PullMode>,
     #[serde(default)]
     pub rebase: bool,
     pub account_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PullActionResponseDto {
+    pub ok: bool,
+    pub fast_forwarded: bool,
+    pub updated: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RemotePullAndPushRequest {
+    pub repo: String,
+    pub remote: Option<String>,
+    pub branch: Option<String>,
+    pub mode: Option<PullMode>,
+    #[serde(default)]
+    pub set_upstream: bool,
+    #[serde(default)]
+    pub tags: bool,
+    pub account_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PullAndPushResponseDto {
+    pub ok: bool,
+    pub fast_forwarded: bool,
+    pub updated: bool,
+    pub pushed: bool,
+    pub summary: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -503,14 +535,13 @@ pub async fn commit_handler(
                 findings_dto.len()
             ),
         );
-        return Err(ApiError {
-            status: axum::http::StatusCode::CONFLICT,
-            message: format!(
+        return Err(ApiError::conflict_with_secrets(
+            format!(
                 "Pre-Commit Secret Guard blocked commit: {} potential secret(s) detected in staged diff.",
                 report.findings.len()
             ),
-            secret_warnings: Some(report.findings),
-        });
+            report.findings,
+        ));
     }
 
     let result = commit_changes(
@@ -789,21 +820,67 @@ pub async fn remote_fetch_handler(
 pub async fn remote_pull_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RemotePullRequest>,
-) -> Result<Json<OkResponse>, ApiError> {
+) -> Result<Json<PullActionResponseDto>, ApiError> {
     let repo_path = PathBuf::from(&req.repo);
     let askpass =
         resolve_remote_askpass(&state, &repo_path, req.remote.as_deref(), req.account_id.as_deref())
             .await?;
     let env_map = askpass_to_hashmap(askpass.as_ref());
-    pull(
+    let mode = req.mode.unwrap_or(if req.rebase {
+        PullMode::Rebase
+    } else {
+        PullMode::FastForwardIfPossible
+    });
+    let res = pull_with_mode(
         &repo_path,
         req.remote.as_deref(),
         req.branch.as_deref(),
-        req.rebase,
+        mode,
         env_map.as_ref(),
     )
     .await?;
-    Ok(Json(OkResponse { ok: true }))
+    Ok(Json(PullActionResponseDto {
+        ok: true,
+        fast_forwarded: res.fast_forwarded,
+        updated: res.updated,
+        summary: res.summary,
+    }))
+}
+
+pub async fn remote_pull_and_push_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RemotePullAndPushRequest>,
+) -> Result<Json<PullAndPushResponseDto>, ApiError> {
+    let repo_path = PathBuf::from(&req.repo);
+    let askpass =
+        resolve_remote_askpass(&state, &repo_path, req.remote.as_deref(), req.account_id.as_deref())
+            .await?;
+    let env_map = askpass_to_hashmap(askpass.as_ref());
+    let mode = req.mode.unwrap_or(PullMode::FastForwardIfPossible);
+    let res = pull_then_push(
+        &repo_path,
+        req.remote.as_deref(),
+        req.branch.as_deref(),
+        mode,
+        req.set_upstream,
+        req.tags,
+        env_map.as_ref(),
+    )
+    .await?;
+    state.record_audit(
+        "remote.pull_and_push",
+        "user",
+        req.remote.as_deref().unwrap_or("origin"),
+        "success",
+        &res.summary,
+    );
+    Ok(Json(PullAndPushResponseDto {
+        ok: true,
+        fast_forwarded: res.pull.fast_forwarded,
+        updated: res.pull.updated,
+        pushed: res.pushed,
+        summary: res.summary,
+    }))
 }
 
 pub async fn remote_push_handler(

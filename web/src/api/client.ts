@@ -19,7 +19,11 @@ import type {
   PkceStart,
   ProviderAccount,
   ProviderKind,
+  PullActionResponse,
+  PullAndPushResponse,
+  PullMode,
   PullRequest,
+  PushRejectedInfo,
   RefBadge,
   ReflogResponse,
   RefsResponse,
@@ -42,12 +46,22 @@ declare global {
 
 export class ApiError extends Error {
   status: number;
+  code?: string;
   secret_warnings?: SecretFinding[];
+  push_rejected?: PushRejectedInfo;
 
-  constructor(message: string, status = 500, secret_warnings?: SecretFinding[]) {
+  constructor(
+    message: string,
+    status = 500,
+    secret_warnings?: SecretFinding[],
+    code?: string,
+    push_rejected?: PushRejectedInfo,
+  ) {
     super(message);
     this.status = status;
     this.secret_warnings = secret_warnings;
+    this.code = code;
+    this.push_rejected = push_rejected;
   }
 }
 
@@ -156,7 +170,13 @@ class GitTdApiClient {
         (parsed.error as string) ||
         (parsed.message as string) ||
         `Request failed (${resp.status})`;
-      throw new ApiError(msg, resp.status, parsed.secret_warnings as SecretFinding[] | undefined);
+      throw new ApiError(
+        msg,
+        resp.status,
+        parsed.secret_warnings as SecretFinding[] | undefined,
+        parsed.code as string | undefined,
+        parsed.push_rejected as PushRejectedInfo | undefined,
+      );
     }
 
     return parsed as unknown as T;
@@ -521,15 +541,23 @@ class GitTdApiClient {
     });
   }
 
-  async remotePull(repo: string, remote?: string, branch?: string, account_id?: string): Promise<void> {
+  async remotePull(
+    repo: string,
+    opts: { remote?: string; branch?: string; mode?: PullMode; account_id?: string } = {},
+  ): Promise<PullActionResponse> {
     if (this.mode === 'demo') {
-      demoBackend.behind = 0;
-      await demoBackend.appendAudit('remote.pull', 'user', remote || 'origin', 'success', 'Pulled remote updates');
-      return;
+      return demoBackend.pull(opts.mode ?? 'fast_forward_if_possible', opts.remote || 'origin');
     }
-    await this.request('/api/v1/git/remote/pull', {
+    return this.request<PullActionResponse>('/api/v1/git/remote/pull', {
       method: 'POST',
-      body: JSON.stringify({ repo, remote, branch, account_id }),
+      body: JSON.stringify({
+        repo,
+        remote: opts.remote,
+        branch: opts.branch,
+        mode: opts.mode ?? 'fast_forward_if_possible',
+        rebase: opts.mode === 'rebase',
+        account_id: opts.account_id,
+      }),
     });
   }
 
@@ -538,13 +566,45 @@ class GitTdApiClient {
     opts: { remote?: string; branch?: string; force_with_lease?: boolean; set_upstream?: boolean; tags?: boolean; account_id?: string } = {},
   ): Promise<void> {
     if (this.mode === 'demo') {
-      demoBackend.ahead = 0;
-      await demoBackend.appendAudit('remote.push', 'user', opts.remote || 'origin', 'success', 'Pushed commits to remote');
-      return;
+      try {
+        await demoBackend.push(opts);
+        return;
+      } catch (e) {
+        const err = e as Error & { status?: number; code?: string; push_rejected?: PushRejectedInfo };
+        throw new ApiError(err.message, err.status ?? 409, undefined, err.code, err.push_rejected);
+      }
     }
     await this.request('/api/v1/git/remote/push', {
       method: 'POST',
       body: JSON.stringify({ repo, ...opts }),
+    });
+  }
+
+  async remotePullAndPush(
+    repo: string,
+    opts: {
+      remote?: string;
+      branch?: string;
+      mode?: PullMode;
+      set_upstream?: boolean;
+      tags?: boolean;
+      account_id?: string;
+    } = {},
+  ): Promise<PullAndPushResponse> {
+    if (this.mode === 'demo') {
+      return demoBackend.pullAndPush(
+        opts.mode ?? 'fast_forward_if_possible',
+        opts.remote || 'origin',
+        opts.branch,
+      );
+    }
+    return this.request<PullAndPushResponse>('/api/v1/git/remote/pull-and-push', {
+      method: 'POST',
+      body: JSON.stringify({
+        repo,
+        mode: opts.mode ?? 'fast_forward_if_possible',
+        ...opts,
+      }),
     });
   }
 

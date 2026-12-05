@@ -297,3 +297,141 @@ async fn end_to_end_git_secret_guard_vault_and_audit() {
     assert_eq!(audit["chain_valid"], true);
     assert!(!audit["entries"].as_array().unwrap().is_empty());
 }
+
+fn run_git_ok(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test]
+async fn push_rejected_behind_and_pull_then_push_with_bare_remote() {
+    let (app, token, tmp) = setup_test_app().await;
+    let bare_dir = tmp.path().join("remote.git");
+    let clone_a = tmp.path().join("clone-a");
+    let clone_b = tmp.path().join("clone-b");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+
+    run_git_ok(&bare_dir, &["init", "--bare", "-b", "main"]);
+    let bare_str = bare_dir.to_string_lossy().into_owned();
+
+    run_git_ok(tmp.path(), &["clone", &bare_str, "clone-a"]);
+    run_git_ok(&clone_a, &["config", "user.name", "Clone A"]);
+    run_git_ok(&clone_a, &["config", "user.email", "a@gittd.local"]);
+    std::fs::write(clone_a.join("README.md"), "# Git TD\n").unwrap();
+    run_git_ok(&clone_a, &["add", "."]);
+    run_git_ok(&clone_a, &["commit", "-m", "chore: root commit"]);
+    run_git_ok(&clone_a, &["branch", "-M", "main"]);
+    run_git_ok(&clone_a, &["push", "-u", "origin", "main"]);
+
+    run_git_ok(tmp.path(), &["clone", &bare_str, "clone-b"]);
+    run_git_ok(&clone_b, &["config", "user.name", "Clone B"]);
+    run_git_ok(&clone_b, &["config", "user.email", "b@gittd.local"]);
+
+    // Clone A pushes ahead
+    std::fs::write(clone_a.join("from-a.txt"), "hello from A\n").unwrap();
+    run_git_ok(&clone_a, &["add", "."]);
+    run_git_ok(&clone_a, &["commit", "-m", "feat: commit from A"]);
+    run_git_ok(&clone_a, &["push", "origin", "main"]);
+
+    // Clone B commits locally without pulling first
+    std::fs::write(clone_b.join("from-b.txt"), "hello from B\n").unwrap();
+    run_git_ok(&clone_b, &["add", "."]);
+    run_git_ok(&clone_b, &["commit", "-m", "feat: commit from B"]);
+
+    let clone_b_str = clone_b.to_string_lossy().into_owned();
+    let clone_a_str = clone_a.to_string_lossy().into_owned();
+
+    // 1. Push from Clone B -> 409 push_rejected_behind
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/git/remote/push")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "repo": clone_b_str, "remote": "origin", "branch": "main" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let rej = read_json(resp).await;
+    assert_eq!(rej["code"], "push_rejected_behind");
+    assert_eq!(rej["push_rejected"]["local_ref"], "refs/heads/main");
+    assert_eq!(rej["push_rejected"]["remote_ref"], "refs/remotes/origin/main");
+    assert_eq!(rej["push_rejected"]["behind"], 1);
+    assert_eq!(rej["push_rejected"]["ahead"], 1);
+    assert_eq!(rej["push_rejected"]["can_fast_forward"], false);
+
+    // 2. Pull (rebase) & Push from Clone B -> 200 OK, pushed == true
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/git/remote/pull-and-push")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "repo": clone_b_str,
+                        "remote": "origin",
+                        "branch": "main",
+                        "mode": "rebase"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let pap = read_json(resp).await;
+    assert_eq!(pap["ok"], true);
+    assert_eq!(pap["pushed"], true);
+    assert_eq!(pap["updated"], true);
+
+    // 3. Fast-forward pull on Clone A -> 200 OK, fast_forwarded == true
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/git/remote/pull")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "repo": clone_a_str,
+                        "remote": "origin",
+                        "branch": "main",
+                        "mode": "fast_forward_if_possible"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let pull_res = read_json(resp).await;
+    assert_eq!(pull_res["ok"], true);
+    assert_eq!(pull_res["fast_forwarded"], true);
+    assert_eq!(pull_res["updated"], true);
+}

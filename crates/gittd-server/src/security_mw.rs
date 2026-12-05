@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{header, HeaderValue, Method, Request, StatusCode};
+use axum::http::{header, HeaderValue, Method, Request};
 use axum::middleware::Next;
 use axum::response::Response;
 use gittd_security::verify_authorization_header;
@@ -83,11 +83,9 @@ pub async fn loopback_and_auth_middleware(
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok());
         if !verify_authorization_header(&state.session_token, auth_header) {
-            return Err(ApiError {
-                status: StatusCode::UNAUTHORIZED,
-                message: "unauthorized: missing or invalid bearer session token".to_string(),
-                secret_warnings: None,
-            });
+            return Err(ApiError::unauthorized(
+                "unauthorized: missing or invalid bearer session token",
+            ));
         }
     }
 

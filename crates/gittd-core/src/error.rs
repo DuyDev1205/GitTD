@@ -27,6 +27,18 @@ pub enum GitError {
         stderr: String,
     },
 
+    #[error("{message}")]
+    PushRejectedBehind {
+        local_ref: String,
+        remote_ref: String,
+        remote: String,
+        branch: String,
+        ahead: u32,
+        behind: u32,
+        can_fast_forward: bool,
+        message: String,
+    },
+
     #[error("Failed to parse git output: {0}")]
     Parse(String),
 
