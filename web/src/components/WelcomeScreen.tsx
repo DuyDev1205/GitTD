@@ -49,18 +49,16 @@ export function WelcomeScreen({
   }, []);
 
   return (
-    <div className="flex-1 bg-canvas overflow-y-auto p-6 lg:p-10">
-      <div className="max-w-5xl mx-auto space-y-8">
+    <div className="flex-1 bg-canvas overflow-y-auto px-8 py-12">
+      <div className="max-w-4xl mx-auto space-y-10">
         {/* Hero */}
-        <div className="flex items-center justify-between flex-wrap gap-4 pb-6 border-b border-subtle">
+        <div className="flex items-center justify-between flex-wrap gap-4">
           <div className="flex items-center gap-3.5">
-            <GitTdLogo size={44} />
+            <GitTdLogo size={36} />
             <div>
-              <h1 className="text-xl font-bold tracking-tight text-primary">
-                Welcome to Git TD
-              </h1>
+              <h1 className="text-lg font-semibold text-primary">Git TD Studio</h1>
               <p className="text-xs text-secondary mt-0.5">
-                Fast, pure-Rust GitKraken-inspired Git client with Argon2id vault &amp; Pre-Commit Secret Guard
+                Fast, secure Git client with Argon2id vault &amp; Pre-Commit Secret Guard
               </p>
             </div>
           </div>
@@ -68,37 +66,35 @@ export function WelcomeScreen({
           <button
             type="button"
             onClick={onPreviewDemo}
-            className="px-3.5 py-2 rounded-lg bg-violet-500/15 border border-violet-500/45 hover:bg-violet-500/25 text-violet-300 text-xs font-semibold flex items-center gap-2 transition cursor-pointer"
+            className="h-8 px-3 rounded-lg bg-card border border-subtle hover:border-strong text-xs font-medium text-primary flex items-center gap-2 transition cursor-pointer"
           >
-            <Play className="w-3.5 h-3.5" />
-            Preview Interactive Demo Repo
+            <Play className="w-3.5 h-3.5 text-emerald-400" />
+            Preview Demo Repository
           </button>
         </div>
 
-        {/* Primary Action Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="p-4 rounded-xl bg-panel border border-subtle hover:border-emerald-500/50 transition flex flex-col justify-between gap-3">
-            <div>
-              <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center mb-3">
-                <FolderOpen className="w-4 h-4 text-emerald-400" />
-              </div>
-              <h2 className="text-sm font-bold text-primary">Open Local Repo</h2>
-              <p className="text-xs text-secondary mt-1">
-                Pick a folder using native Explorer or browse drives.
+        {/* Clean Action Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-4 rounded-xl bg-panel border border-subtle flex flex-col justify-between gap-4">
+            <div className="space-y-1.5">
+              <FolderOpen className="w-4 h-4 text-emerald-400" />
+              <div className="text-sm font-medium text-primary">Open Repository</div>
+              <p className="text-xs text-muted leading-relaxed">
+                Choose a local folder or browse drives.
               </p>
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={onPickFolderNative}
-                className="flex-1 py-1.5 px-2.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                className="flex-1 h-7 px-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-[11.5px] whitespace-nowrap transition cursor-pointer"
               >
                 Choose Folder...
               </button>
               <button
                 type="button"
                 onClick={() => onOpenBrowseAt()}
-                className="py-1.5 px-2.5 rounded-md bg-card border border-subtle hover:border-strong text-xs text-primary cursor-pointer"
+                className="h-7 px-2 rounded-md bg-card border border-subtle hover:border-strong text-[11.5px] whitespace-nowrap text-secondary hover:text-primary transition cursor-pointer"
               >
                 Browse
               </button>
@@ -108,67 +104,61 @@ export function WelcomeScreen({
           <button
             type="button"
             onClick={onOpenCloneModal}
-            className="text-left p-4 rounded-xl bg-panel border border-subtle hover:border-cyan-500/50 transition flex flex-col justify-between gap-3 cursor-pointer"
+            className="text-left p-4 rounded-xl bg-panel border border-subtle hover:border-strong transition flex flex-col justify-between gap-4 cursor-pointer"
           >
-            <div>
-              <div className="w-9 h-9 rounded-lg bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center mb-3">
-                <Download className="w-4 h-4 text-cyan-400" />
-              </div>
-              <h2 className="text-sm font-bold text-primary">Clone Repository</h2>
-              <p className="text-xs text-secondary mt-1">
-                Clone from GitHub, GitLab, Bitbucket, or any SSH/HTTPS remote.
+            <div className="space-y-1.5">
+              <Download className="w-4 h-4 text-cyan-400" />
+              <div className="text-sm font-medium text-primary">Clone Remote</div>
+              <p className="text-xs text-muted leading-relaxed">
+                GitHub, GitLab, Bitbucket, or custom SSH/HTTPS.
               </p>
             </div>
-            <span className="text-xs font-semibold text-cyan-300">Open Clone Wizard →</span>
+            <span className="text-xs text-secondary">Clone repository →</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenInitModal}
-            className="text-left p-4 rounded-xl bg-panel border border-subtle hover:border-violet-500/50 transition flex flex-col justify-between gap-3 cursor-pointer"
+            className="text-left p-4 rounded-xl bg-panel border border-subtle hover:border-strong transition flex flex-col justify-between gap-4 cursor-pointer"
           >
-            <div>
-              <div className="w-9 h-9 rounded-lg bg-violet-500/15 border border-violet-500/40 flex items-center justify-center mb-3">
-                <FolderPlus className="w-4 h-4 text-violet-400" />
-              </div>
-              <h2 className="text-sm font-bold text-primary">Init New Repo</h2>
-              <p className="text-xs text-secondary mt-1">
-                Initialize a fresh local Git repository with custom default branch.
+            <div className="space-y-1.5">
+              <FolderPlus className="w-4 h-4 text-violet-400" />
+              <div className="text-sm font-medium text-primary">Initialize New</div>
+              <p className="text-xs text-muted leading-relaxed">
+                Create a fresh Git repository in any directory.
               </p>
             </div>
-            <span className="text-xs font-semibold text-violet-300">Create Repository →</span>
+            <span className="text-xs text-secondary">Create repo →</span>
           </button>
 
           <button
             type="button"
             onClick={onPreviewDemo}
-            className="text-left p-4 rounded-xl bg-panel border border-subtle hover:border-amber-500/50 transition flex flex-col justify-between gap-3 cursor-pointer"
+            className="text-left p-4 rounded-xl bg-panel border border-subtle hover:border-strong transition flex flex-col justify-between gap-4 cursor-pointer"
           >
-            <div>
-              <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-center mb-3">
-                <FolderGit2 className="w-4 h-4 text-amber-400" />
-              </div>
-              <h2 className="text-sm font-bold text-primary">Interactive Demo</h2>
-              <p className="text-xs text-secondary mt-1">
-                Explore multi-lane DAG, Secret Guard, 3-way conflict &amp; pull-before-push.
+            <div className="space-y-1.5">
+              <FolderGit2 className="w-4 h-4 text-amber-400" />
+              <div className="text-sm font-medium text-primary">Interactive Demo</div>
+              <p className="text-xs text-muted leading-relaxed">
+                Explore commit graph, Secret Guard &amp; conflict tools.
               </p>
             </div>
-            <span className="text-xs font-semibold text-amber-300">Launch Demo Repo →</span>
+            <span className="text-xs text-secondary">Launch demo →</span>
           </button>
         </div>
 
+        {/* Recent Repositories + Drives & Quick Folders */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Recent Repositories */}
-          <div className="lg:col-span-2 p-4 rounded-xl bg-panel border border-subtle space-y-3">
-            <div className="text-xs font-bold uppercase tracking-wider text-secondary">
+          <div className="lg:col-span-2 space-y-2.5">
+            <div className="text-xs font-medium text-muted">
               Recent Repositories ({recentRepos.length})
             </div>
             {recentRepos.length === 0 ? (
-              <div className="p-8 text-center text-xs text-muted border border-dashed border-subtle rounded-lg">
-                No recent repositories open. Use <strong>Choose Folder...</strong> or click a drive shortcut to open a Git repo.
+              <div className="p-8 text-center text-xs text-muted rounded-xl border border-dashed border-subtle">
+                No recent repositories open. Click <strong>Choose Folder...</strong> or select a quick folder.
               </div>
             ) : (
-              <div className="divide-y divide-subtle/60 rounded-lg border border-subtle bg-card/50 overflow-hidden">
+              <div className="rounded-xl bg-panel border border-subtle divide-y divide-subtle overflow-hidden">
                 {recentRepos.map((repo) => (
                   <div
                     key={repo.path}
@@ -178,14 +168,14 @@ export function WelcomeScreen({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <FolderGit2 className="w-4 h-4 text-emerald-400 shrink-0" />
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-primary truncate">{repo.name}</div>
+                        <div className="text-[13px] font-medium text-primary truncate">{repo.name}</div>
                         <div className="text-[11px] font-mono text-muted truncate">{repo.path}</div>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {repo.branch && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-panel border border-subtle text-[10px] font-mono text-cyan-300">
-                          <GitBranch className="w-2.5 h-2.5" />
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card text-[11px] font-mono text-secondary">
+                          <GitBranch className="w-3 h-3 text-muted" />
                           {repo.branch}
                         </span>
                       )}
@@ -196,7 +186,7 @@ export function WelcomeScreen({
                           onRemoveRecent(repo.path);
                         }}
                         title="Remove from recent"
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-panel text-muted hover:text-rose-400 cursor-pointer"
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-hover text-muted hover:text-rose-400 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -207,11 +197,10 @@ export function WelcomeScreen({
             )}
           </div>
 
-          {/* Drives & Quick Folders */}
-          <div className="p-4 rounded-xl bg-panel border border-subtle space-y-4">
+          <div className="space-y-4">
             <div className="space-y-2">
-              <div className="text-xs font-bold uppercase tracking-wider text-secondary flex items-center gap-1.5">
-                <HardDrive className="w-3.5 h-3.5 text-cyan-400" />
+              <div className="text-xs font-medium text-muted flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5" />
                 Drives
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -220,7 +209,7 @@ export function WelcomeScreen({
                     key={drv}
                     type="button"
                     onClick={() => onOpenBrowseAt(drv)}
-                    className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-cyan-500/60 text-xs font-mono text-primary cursor-pointer"
+                    className="px-2.5 py-1 rounded-md bg-panel border border-subtle hover:border-strong text-xs font-mono text-primary cursor-pointer transition"
                   >
                     {drv}
                   </button>
@@ -228,21 +217,21 @@ export function WelcomeScreen({
               </div>
             </div>
 
-            <div className="space-y-2 pt-2 border-t border-subtle">
-              <div className="text-xs font-bold uppercase tracking-wider text-secondary flex items-center gap-1.5">
-                <Folder className="w-3.5 h-3.5 text-amber-400" />
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-muted flex items-center gap-1.5">
+                <Folder className="w-3.5 h-3.5" />
                 Quick Folders
               </div>
-              <div className="space-y-1">
+              <div className="rounded-xl bg-panel border border-subtle divide-y divide-subtle overflow-hidden">
                 {quickPaths.map((qp) => (
                   <button
                     key={qp.path}
                     type="button"
                     onClick={() => onOpenBrowseAt(qp.path)}
-                    className="w-full px-2.5 py-1.5 rounded-md bg-card/70 border border-subtle hover:border-emerald-500/50 flex items-center justify-between text-xs text-left hover:bg-hover cursor-pointer"
+                    className="w-full px-3 py-2 flex items-center justify-between text-xs text-left hover:bg-hover cursor-pointer transition"
                   >
                     <span className="font-medium text-primary">{qp.name}</span>
-                    <span className="text-[10px] font-mono text-muted truncate max-w-[140px]">
+                    <span className="text-[11px] font-mono text-muted truncate max-w-[130px]">
                       {qp.path}
                     </span>
                   </button>

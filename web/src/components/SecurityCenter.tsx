@@ -475,7 +475,7 @@ export function SecurityCenter({ repo, status, onClose, onStatusRefresh }: Secur
                       <th className="py-2 px-3">Hash</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-subtle/50 font-mono text-[11px]">
+                  <tbody className="divide-y divide-subtle font-mono text-[11px]">
                     {(audit?.entries ?? []).map((e) => (
                       <tr key={e.id} className="hover:bg-hover/40">
                         <td className="py-2 px-3 text-muted whitespace-nowrap">

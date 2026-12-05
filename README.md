@@ -22,12 +22,12 @@ GitTD/
 ```
 
 ### Core Capabilities
-- **GitKraken-Style 2-Row Workspace**: Browser-style repository tabs with close (`×`) support, Welcome / New Tab dashboard, `REPOSITORY > BRANCH ▾` quick-checkout breadcrumb, icon-over-label toolbar, `BRANCH / TAG | GRAPH | COMMIT MESSAGE | AUTHOR | DATE | SHA` swimlane graph, and `Path | Tree` file inspector.
+- **Linear / Zed Studio Workspace**: Single sleek 44px unified top bar, streamlined 3-column layout, hairline-only borders, offline **Plus Jakarta Sans + JetBrains Mono** typography, Welcome Dashboard, and `Path | Tree` file inspector.
 - **Native OS Folder Picker & Drive Explorer**: `Choose Folder...` OS dialog (Windows/macOS/Linux), clean `C:\` / `D:\` drive chips (zero `\\?\` UNC prefixes), Quick Path shortcuts, clickable breadcrumbs, and instant `Open Current Folder as Git Repo` detection.
 - **Fast-Forward Pull & Pull-Before-Push**: Split Pull/Push menus (`Pull (fast-forward if possible)`, `Pull (fast-forward only)`, `Pull (rebase)`, `Pull (fast-forward) & Push`) plus an automatic **Push Behind** recovery banner when a push is rejected because the local branch is behind upstream.
 - **SHA-256 Verified Auto-Updater**: Built-in `Check for Updates` modal verifying GitHub Release assets against `SHA256SUMS.txt` before staging, backing up, and relaunching on Windows (or downloading & opening `.dmg` on macOS).
 - **Staging, Hunk Diffs, Blame & 3-Way Conflict Resolver**: Unified & split diff views, per-hunk stage/unstage (`git apply --cached`), `git blame`, reflog viewer, undo/redo history stack, and interactive Ours/Theirs/Both/Custom merge conflict resolution.
-- **Themes**: Switchable **GitKraken Dark**, **Midnight OLED**, and **Crisp Light** themes with `Ctrl+K` Command Palette.
+- **Themes**: Switchable **Studio Dark**, **Zed Obsidian**, and **Studio Light** themes with `⌘K`/`Ctrl+K` Command Palette.
 
 ---
 
@@ -51,14 +51,14 @@ See [SECURITY.md](SECURITY.md) for the complete threat model and control details
 
 ## Running Git TD
 
-### 1. Windows Standalone Executable (`Git-TD-v0.2.0-windows-x64.exe`)
-Download `Git-TD-v0.2.0-windows-x64.exe` (or the NSIS installer `Git-TD-v0.2.0-windows-x64-setup.exe`) from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page:
-- **Desktop Mode (Default)**: Double-click or run `.\Git-TD-v0.2.0-windows-x64.exe` — binds `127.0.0.1:0` with a fresh 256-bit token and opens a chromeless desktop window (`1440x900`).
-- **Web Server Mode**: `.\Git-TD-v0.2.0-windows-x64.exe --web --port 3141`
-- **Headless / CI Mode**: `.\Git-TD-v0.2.0-windows-x64.exe --web --port 3141 --no-open`
+### 1. Windows Standalone Executable (`Git-TD-v0.3.0-windows-x64.exe`)
+Download `Git-TD-v0.3.0-windows-x64.exe` (or the NSIS installer `Git-TD-v0.3.0-windows-x64-setup.exe`) from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page:
+- **Desktop Mode (Default)**: Double-click or run `.\Git-TD-v0.3.0-windows-x64.exe` — binds `127.0.0.1:0` with a fresh 256-bit token and opens a chromeless desktop window (`1440x900`).
+- **Web Server Mode**: `.\Git-TD-v0.3.0-windows-x64.exe --web --port 3141`
+- **Headless / CI Mode**: `.\Git-TD-v0.3.0-windows-x64.exe --web --port 3141 --no-open`
 
-### 2. Live Web App & Static Web Bundle (`gittd-web-v0.2.0.zip`)
-Launch the hosted Web Edition directly at **[https://duydev1205.github.io/GitTD/](https://duydev1205.github.io/GitTD/)**, or extract `gittd-web-v0.2.0.zip` and serve via any static file server. Without a local Rust backend, Git TD automatically launches in **Web Mode** with an interactive multi-branch **Demo Repository** (including Secret Guard, Conflict Resolver, & Push-Behind Pull-Before-Push demos) plus browser-side GitHub/GitLab API connections.
+### 2. Live Web App & Static Web Bundle (`gittd-web-v0.3.0.zip`)
+Launch the hosted Web Edition directly at **[https://duydev1205.github.io/GitTD/](https://duydev1205.github.io/GitTD/)**, or extract `gittd-web-v0.3.0.zip` and serve via any static file server. Without a local Rust backend, Git TD automatically launches in **Web Mode** with an interactive multi-branch **Demo Repository** (including Secret Guard, Conflict Resolver, & Push-Behind Pull-Before-Push demos) plus browser-side GitHub/GitLab API connections.
 
 ### 3. macOS Universal `.dmg` (Apple Silicon + Intel)
 Build locally on macOS or download from GitHub Actions Release artifacts (`universal-apple-darwin`). See build instructions below.

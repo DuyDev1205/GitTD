@@ -38,7 +38,12 @@ import type {
   UpdateCheckResponse,
 } from './types/api';
 
-const THEMES: ThemeName[] = ['kraken-dark', 'midnight-oled', 'crisp-light'];
+const THEMES: ThemeName[] = ['studio-dark', 'zed-obsidian', 'studio-light'];
+const LEGACY_THEME_MAP: Record<string, ThemeName> = {
+  'kraken-dark': 'studio-dark',
+  'midnight-oled': 'zed-obsidian',
+  'crisp-light': 'studio-light',
+};
 const PULL_MODES: PullMode[] = ['fast_forward_if_possible', 'fast_forward_only', 'rebase'];
 
 export function App() {
@@ -48,8 +53,10 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
 
   const [theme, setTheme] = useState<ThemeName>(() => {
-    const saved = localStorage.getItem('gittd_theme') as ThemeName | null;
-    return saved && THEMES.includes(saved) ? saved : 'kraken-dark';
+    const saved = localStorage.getItem('gittd_theme');
+    if (saved && THEMES.includes(saved as ThemeName)) return saved as ThemeName;
+    if (saved && LEGACY_THEME_MAP[saved]) return LEGACY_THEME_MAP[saved];
+    return 'studio-dark';
   });
 
   const [pullMode, setPullMode] = useState<PullMode>(() => {
@@ -60,8 +67,8 @@ export function App() {
   const [pushRejected, setPushRejected] = useState<PushRejectedInfo | null>(null);
 
   // Resizable Pane Widths
-  const [sidebarWidth, setSidebarWidth] = useState(258);
-  const [inspectorWidth, setInspectorWidth] = useState(400);
+  const [sidebarWidth, setSidebarWidth] = useState(228);
+  const [inspectorWidth, setInspectorWidth] = useState(340);
   const draggingRef = useRef<'left' | 'right' | null>(null);
 
   // Core Git State
@@ -802,18 +809,20 @@ export function App() {
       </main>
 
       {/* Bottom Status Bar */}
-      <footer className="h-6 px-3 bg-panel border-t border-subtle flex items-center justify-between text-[11px] text-muted select-none shrink-0">
+      <footer className="h-6 px-3.5 bg-canvas border-t border-subtle flex items-center justify-between text-[11px] text-muted select-none shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-mono truncate max-w-md text-secondary">{activeRepo || 'No repository'}</span>
           {status?.upstream && (
-            <span className="hidden sm:inline font-mono text-cyan-400/80">
-              upstream: {status.upstream}
+            <span className="hidden sm:inline font-mono text-muted">
+              {status.upstream}
             </span>
           )}
         </div>
         <div className="flex items-center gap-3 shrink-0 font-mono">
           {health?.git_version && <span className="hidden md:inline">{health.git_version}</span>}
-          <span className="text-emerald-400">Git TD v{health?.version || '0.1.0'}</span>
+          <span className="text-secondary">
+            v{health?.version || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.3.0')}
+          </span>
         </div>
       </footer>
 

@@ -306,7 +306,7 @@ export function RepoManagerModal({
 
               {/* Directory Listing */}
               {browseData && (
-                <div className="rounded-lg bg-panel border border-subtle max-h-60 overflow-y-auto divide-y divide-subtle/50">
+                <div className="rounded-lg bg-panel border border-subtle max-h-60 overflow-y-auto divide-y divide-subtle">
                   {browseData.parent && (
                     <button
                       type="button"
@@ -540,7 +540,7 @@ export function CommandPaletteModal({
           />
           <Search className="w-3.5 h-3.5 text-muted" />
         </div>
-        <div className="max-h-80 overflow-y-auto divide-y divide-subtle/40">
+        <div className="max-h-80 overflow-y-auto divide-y divide-subtle">
           {filtered.map((cmd) => (
             <button
               key={cmd.id}
@@ -597,7 +597,7 @@ export function ReflogModal({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto divide-y divide-subtle/50 bg-canvas">
+        <div className="flex-1 overflow-y-auto divide-y divide-subtle bg-canvas">
           {entries.map((e) => (
             <div key={e.selector} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-hover/50">
               <div className="min-w-0">

@@ -1,14 +1,14 @@
 import type { FileStatusCode } from '../types/api';
 
 export const RAIL_COLORS = [
-  '#10b981', // emerald
-  '#06b6d4', // cyan
-  '#8b5cf6', // violet
-  '#f59e0b', // amber
-  '#f43f5e', // coral
-  '#3b82f6', // blue
-  '#ec4899', // pink
-  '#14b8a6', // teal
+  '#34d399', // emerald
+  '#38bdf8', // sky
+  '#a78bfa', // violet
+  '#fbbf24', // amber
+  '#fb7185', // rose
+  '#60a5fa', // blue
+  '#f472b6', // pink
+  '#2dd4bf', // teal
 ];
 
 export function railColor(index: number): string {

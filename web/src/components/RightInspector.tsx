@@ -176,12 +176,11 @@ export function RightInspector({
         style={{ width }}
         className="bg-panel border-l border-subtle flex flex-col shrink-0 overflow-hidden"
       >
-        {/* GitKraken-style Commit Header */}
-        <div className="h-9 px-3 border-b border-subtle flex items-center justify-between shrink-0">
+        <div className="h-10 px-3.5 border-b border-subtle flex items-center justify-between shrink-0">
           <div className="flex items-center gap-1.5 text-xs font-mono">
-            <GitCommitHorizontal className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="text-muted">commit:</span>
-            <span className="font-bold text-cyan-300">{commit.short_sha}</span>
+            <GitCommitHorizontal className="w-3.5 h-3.5 text-muted" />
+            <span className="text-muted">commit</span>
+            <span className="font-medium text-primary">{commit.short_sha}</span>
             <button
               type="button"
               onClick={() => onCopySha(commit.sha)}
@@ -194,83 +193,73 @@ export function RightInspector({
           <button
             type="button"
             onClick={onSwitchToWip}
-            className="text-[11px] px-2 py-0.5 rounded bg-card border border-subtle hover:border-amber-500/50 text-amber-300 cursor-pointer"
+            className="text-[11px] px-2 py-0.5 rounded-md bg-card border border-subtle hover:border-strong text-secondary hover:text-primary cursor-pointer"
           >
             View WIP
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          {/* Commit Message Box */}
-          <div className="rounded-lg bg-card border border-subtle p-3 space-y-2">
-            <div className="text-sm font-semibold text-primary leading-snug">{commit.summary}</div>
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+          {/* Commit Message & Metadata */}
+          <div className="space-y-2.5 pb-3 border-b border-subtle">
+            <div className="text-[13px] font-medium text-primary leading-snug">{commit.summary}</div>
             {commit.body && (
-              <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed bg-canvas/50 p-2 rounded border border-subtle">
+              <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed">
                 {commit.body}
               </p>
             )}
 
-            {/* Author + Authored Date + Clickable Parents */}
-            <div className="pt-2 border-t border-subtle space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    style={{
-                      backgroundColor: `${avatarColor(commit.author_name)}25`,
-                      color: avatarColor(commit.author_name),
-                      borderColor: `${avatarColor(commit.author_name)}55`,
-                    }}
-                    className="w-6 h-6 rounded-full border text-[10px] font-bold inline-flex items-center justify-center shrink-0"
-                  >
-                    {getInitials(commit.author_name)}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-primary truncate">{commit.author_name}</div>
-                    <div className="text-[10px] text-muted truncate">
-                      authored {formatFullDate(commit.author_date)}
-                    </div>
-                  </div>
+            <div className="flex items-center gap-2 pt-1">
+              <span
+                style={{
+                  backgroundColor: `${avatarColor(commit.author_name)}20`,
+                  color: avatarColor(commit.author_name),
+                }}
+                className="w-6 h-6 rounded-full text-[10px] font-semibold inline-flex items-center justify-center shrink-0"
+              >
+                {getInitials(commit.author_name)}
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-primary truncate">{commit.author_name}</div>
+                <div className="text-[11px] text-muted truncate">
+                  {formatFullDate(commit.author_date)}
                 </div>
               </div>
-
-              {commit.parents.length > 0 && (
-                <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-mono pt-1">
-                  <span className="text-muted">parent:</span>
-                  {commit.parents.map((pSha) => (
-                    <button
-                      key={pSha}
-                      type="button"
-                      onClick={() => onSelectCommit(pSha)}
-                      title={`Jump to parent ${pSha}`}
-                      className="px-1.5 py-0.5 rounded bg-panel border border-subtle hover:border-cyan-500/60 text-cyan-300 cursor-pointer"
-                    >
-                      {pSha.slice(0, 7)}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
+
+            {commit.parents.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-mono pt-1">
+                <span className="text-muted">parent</span>
+                {commit.parents.map((pSha) => (
+                  <button
+                    key={pSha}
+                    type="button"
+                    onClick={() => onSelectCommit(pSha)}
+                    title={`Jump to parent ${pSha}`}
+                    className="px-1.5 py-0.5 rounded-md bg-card border border-subtle hover:border-strong text-cyan-300 cursor-pointer"
+                  >
+                    {pSha.slice(0, 7)}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* GPG Status */}
           <div
             onClick={() => setShowRawGpg((v) => !v)}
-            className={`rounded-lg border p-2.5 cursor-pointer transition ${
-              isGoodGpg
-                ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
-                : 'bg-card border-subtle text-secondary'
-            }`}
+            className="rounded-lg bg-card/60 border border-subtle p-2.5 cursor-pointer hover:bg-hover transition"
           >
-            <div className="flex items-center justify-between text-xs font-medium">
-              <span className="flex items-center gap-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="flex items-center gap-1.5 text-secondary">
                 {isGoodGpg ? (
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
                 ) : (
-                  <KeyRound className="w-4 h-4 text-muted" />
+                  <KeyRound className="w-3.5 h-3.5 text-muted" />
                 )}
                 {isGoodGpg
-                  ? `Verified GPG Signature${commit.gpg_signer ? ` (${commit.gpg_signer})` : ''}`
-                  : 'Unsigned or Unverified Commit'}
+                  ? `Verified GPG${commit.gpg_signer ? ` · ${commit.gpg_signer}` : ''}`
+                  : 'Unsigned commit'}
               </span>
               <span className="text-[10px] text-muted">{showRawGpg ? 'Hide' : 'Details'}</span>
             </div>
@@ -281,9 +270,9 @@ export function RightInspector({
             )}
           </div>
 
-          {/* Colored Diff Summary & Path | Tree Toggle */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2 px-0.5">
+          {/* File Summary & Path | Tree Toggle */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[11px] font-mono">
                 {modCount > 0 && <span className="text-amber-300">{modCount} modified</span>}
                 {addCount > 0 && <span className="text-emerald-300">{addCount} added</span>}
@@ -291,12 +280,12 @@ export function RightInspector({
                 {files.length === 0 && <span className="text-muted">0 files</span>}
               </div>
 
-              <div className="flex rounded-md bg-canvas border border-subtle p-0.5 text-[10px]">
+              <div className="flex rounded-md bg-input border border-subtle p-0.5 text-[11px]">
                 <button
                   type="button"
                   onClick={() => setFileViewMode('path')}
                   className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
-                    fileViewMode === 'path' ? 'bg-card text-cyan-300 font-semibold' : 'text-muted hover:text-primary'
+                    fileViewMode === 'path' ? 'bg-card text-primary font-medium' : 'text-muted hover:text-primary'
                   }`}
                 >
                   <List className="w-3 h-3" />
@@ -306,7 +295,7 @@ export function RightInspector({
                   type="button"
                   onClick={() => setFileViewMode('tree')}
                   className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
-                    fileViewMode === 'tree' ? 'bg-card text-cyan-300 font-semibold' : 'text-muted hover:text-primary'
+                    fileViewMode === 'tree' ? 'bg-card text-primary font-medium' : 'text-muted hover:text-primary'
                   }`}
                 >
                   <FolderTree className="w-3 h-3" />
@@ -315,7 +304,7 @@ export function RightInspector({
               </div>
             </div>
 
-            <div className="rounded-lg bg-card border border-subtle divide-y divide-subtle/60 overflow-hidden">
+            <div className="divide-y divide-subtle border-t border-subtle">
               {fileViewMode === 'path' ? (
                 files.map((f) => {
                   const badge = statusBadgeMeta(f.status);
@@ -323,11 +312,11 @@ export function RightInspector({
                     <div
                       key={f.path}
                       onClick={() => onOpenDiff({ path: f.path, staged: false, commit: commit.sha })}
-                      className="px-2.5 py-2 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer transition"
+                      className="py-2 px-1 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer transition rounded"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className={`w-5 h-5 rounded border text-[10px] font-mono font-bold inline-flex items-center justify-center shrink-0 ${badge.colorClass}`}
+                          className={`w-4 h-4 rounded text-[10px] font-mono font-semibold inline-flex items-center justify-center shrink-0 ${badge.colorClass}`}
                         >
                           {badge.label}
                         </span>
@@ -375,48 +364,46 @@ export function RightInspector({
       className="bg-panel border-l border-subtle flex flex-col shrink-0 overflow-hidden"
     >
       {/* Header */}
-      <div className="h-9 px-3 border-b border-subtle flex items-center justify-between shrink-0">
-        <span className="text-[11px] font-bold uppercase tracking-wider text-secondary">
-          Working Tree — {status?.branch || 'HEAD'}
+      <div className="h-10 px-3.5 border-b border-subtle flex items-center justify-between shrink-0">
+        <span className="text-xs font-medium text-secondary">
+          Working Tree · <span className="font-mono text-primary">{status?.branch || 'HEAD'}</span>
         </span>
         {status?.repo_state && status.repo_state !== 'clean' && (
           <button
             type="button"
             onClick={() => onAbortOperation(status.repo_state)}
-            className="text-[10px] px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 hover:bg-rose-500/30 font-semibold uppercase cursor-pointer"
+            className="text-[11px] px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 font-medium cursor-pointer"
           >
             Abort {status.repo_state}
           </button>
         )}
       </div>
 
-      {/* Scrollable File Lists */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      {/* Scrollable Linear-style Hairline File Lists */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-4">
         {/* Conflicted Files */}
         {conflictedList.length > 0 && (
-          <div className="rounded-lg bg-rose-500/10 border border-rose-500/40 overflow-hidden">
-            <div className="px-2.5 py-1.5 bg-rose-500/15 border-b border-rose-500/30 flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
-                <FileWarning className="w-3.5 h-3.5" />
-                Merge Conflicts ({conflictedList.length})
-              </span>
+          <div className="border-l-2 border-l-amber-400 pl-2.5 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-300">
+              <FileWarning className="w-3.5 h-3.5" />
+              <span>Merge Conflicts ({conflictedList.length})</span>
             </div>
-            <div className="divide-y divide-rose-500/20">
+            <div className="divide-y divide-subtle">
               {conflictedList.map((f) => (
                 <div
                   key={f.path}
-                  className="px-2.5 py-2 flex items-center justify-between gap-2 hover:bg-rose-500/10"
+                  className="py-1.5 flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <div className="text-xs font-medium text-primary truncate">{basename(f.path)}</div>
-                    <div className="text-[10px] text-rose-200 truncate font-mono">{f.path}</div>
+                    <div className="text-[10px] text-muted truncate font-mono">{f.path}</div>
                   </div>
                   <button
                     type="button"
                     onClick={() => onOpenConflict(f.path)}
-                    className="px-2 py-1 rounded bg-rose-500 text-white text-[11px] font-semibold hover:bg-rose-400 shrink-0 cursor-pointer"
+                    className="px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[11px] font-medium shrink-0 cursor-pointer"
                   >
-                    Resolve 3-Way
+                    Resolve
                   </button>
                 </div>
               ))}
@@ -425,25 +412,25 @@ export function RightInspector({
         )}
 
         {/* Unstaged Files */}
-        <div className="rounded-lg bg-card border border-subtle overflow-hidden">
-          <div className="px-2.5 py-1.5 bg-panel/60 border-b border-subtle flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-              Unstaged Files ({unstagedAll.length})
+        <div className="space-y-1">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-medium text-secondary">
+              Unstaged ({unstagedAll.length})
             </span>
             {unstagedAll.length > 0 && (
               <button
                 type="button"
                 onClick={onStageAll}
-                className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 font-medium cursor-pointer"
+                className="text-[11px] text-emerald-400 hover:underline font-medium cursor-pointer"
               >
-                Stage All
+                Stage all
               </button>
             )}
           </div>
           {unstagedAll.length === 0 ? (
-            <div className="px-3 py-3 text-xs text-muted text-center">No unstaged changes</div>
+            <div className="px-2 py-3 text-xs text-muted">No unstaged changes</div>
           ) : (
-            <div className="divide-y divide-subtle/50">
+            <div className="divide-y divide-subtle border-t border-subtle">
               {unstagedAll.map((f) => (
                 <WipFileRow
                   key={f.path}
@@ -459,25 +446,25 @@ export function RightInspector({
         </div>
 
         {/* Staged Files */}
-        <div className="rounded-lg bg-card border border-subtle overflow-hidden">
-          <div className="px-2.5 py-1.5 bg-panel/60 border-b border-subtle flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-              Staged Files ({stagedList.length})
+        <div className="space-y-1">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-medium text-secondary">
+              Staged ({stagedList.length})
             </span>
             {stagedList.length > 0 && (
               <button
                 type="button"
                 onClick={onUnstageAll}
-                className="text-[10px] px-2 py-0.5 rounded bg-panel border border-subtle hover:border-strong text-secondary hover:text-primary font-medium cursor-pointer"
+                className="text-[11px] text-muted hover:text-primary font-medium cursor-pointer"
               >
-                Unstage All
+                Unstage all
               </button>
             )}
           </div>
           {stagedList.length === 0 ? (
-            <div className="px-3 py-3 text-xs text-muted text-center">Stage files below to commit</div>
+            <div className="px-2 py-3 text-xs text-muted">Stage files below to commit</div>
           ) : (
-            <div className="divide-y divide-subtle/50">
+            <div className="divide-y divide-subtle border-t border-subtle">
               {stagedList.map((f) => (
                 <WipFileRow
                   key={f.path}
@@ -491,26 +478,24 @@ export function RightInspector({
           )}
         </div>
 
-        {/* Pre-Commit Secret Guard Alert Banner */}
+        {/* Calm Linear-style Secret Guard Banner with 2px left accent */}
         {secretFindings.length > 0 && (
-          <div className="rounded-lg bg-rose-500/12 border border-rose-500/45 p-2.5 space-y-1.5">
+          <div className="border-l-2 border-l-rose-400 bg-card/70 rounded-r-lg p-2.5 space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-rose-300 flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 text-rose-400" />
-                Pre-Commit Secret Guard ({secretFindings.length})
+              <span className="text-xs font-medium text-rose-300 flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+                Secret Guard ({secretFindings.length})
               </span>
-              <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200">
-                Blocked
-              </span>
+              <span className="text-[10px] font-mono text-rose-300">Blocked</span>
             </div>
-            <p className="text-[11px] text-rose-200">
-              Sensitive tokens detected in staged changes. Unstage or remove before committing:
+            <p className="text-[11px] text-secondary">
+              Redacted token detected in staged changes:
             </p>
             <div className="space-y-1 max-h-28 overflow-y-auto">
               {secretFindings.map((finding, idx) => (
                 <div
                   key={`${finding.rule_id}-${idx}`}
-                  className="px-2 py-1 rounded bg-input/90 border border-rose-500/30 text-[11px] font-mono"
+                  className="px-2 py-1 rounded bg-input text-[11px] font-mono"
                 >
                   <div className="flex items-center justify-between text-rose-300">
                     <span>{finding.rule_id}</span>
@@ -528,7 +513,7 @@ export function RightInspector({
       </div>
 
       {/* Commit Composer */}
-      <div className="p-3 bg-card/70 border-t border-subtle space-y-2 shrink-0">
+      <div className="p-3 border-t border-subtle space-y-2 shrink-0 bg-panel">
         <div className="flex items-center gap-1 flex-wrap">
           {CONVENTIONAL_CHIPS.map((prefix) => (
             <button
@@ -539,7 +524,7 @@ export function RightInspector({
                   setSummary(`${prefix}: ${summary}`);
                 }
               }}
-              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-panel border border-subtle hover:border-cyan-500/50 text-secondary hover:text-cyan-300 transition cursor-pointer"
+              className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-card hover:bg-hover text-secondary hover:text-primary transition cursor-pointer"
             >
               {prefix}
             </button>
@@ -551,8 +536,8 @@ export function RightInspector({
             type="text"
             value={summary}
             onChange={(e) => setSummary(e.target.value)}
-            placeholder="Commit summary (e.g. feat: add SVG graph rails)"
-            className="w-full px-2.5 py-1.5 pr-12 rounded-md bg-input border border-subtle focus:border-emerald-500/60 focus:outline-none text-xs text-primary placeholder:text-muted"
+            placeholder="Commit summary..."
+            className="w-full px-2.5 py-1.5 pr-12 rounded-md bg-input border border-subtle focus:border-strong focus:outline-none text-xs text-primary placeholder:text-muted"
           />
           <span
             className={`absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono ${
@@ -567,8 +552,8 @@ export function RightInspector({
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           rows={2}
-          placeholder="Extended commit description (optional)"
-          className="w-full px-2.5 py-1.5 rounded-md bg-input border border-subtle focus:border-emerald-500/60 focus:outline-none text-xs text-primary placeholder:text-muted resize-none"
+          placeholder="Description (optional)"
+          className="w-full px-2.5 py-1.5 rounded-md bg-input border border-subtle focus:border-strong focus:outline-none text-xs text-primary placeholder:text-muted resize-none"
         />
 
         <div className="flex items-center justify-between text-[11px] text-secondary">
@@ -594,10 +579,10 @@ export function RightInspector({
         </div>
 
         {confirmOverride ? (
-          <div className="p-2 rounded bg-rose-500/15 border border-rose-500/45 space-y-1.5">
-            <div className="text-[11px] text-rose-200 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-              <span>Secret Guard flagged staged tokens. Override anyway?</span>
+          <div className="border-l-2 border-l-rose-400 bg-card rounded-r-md p-2 space-y-1.5">
+            <div className="text-[11px] text-rose-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>Override Secret Guard warning?</span>
             </div>
             <div className="flex gap-1.5">
               <button
@@ -627,14 +612,14 @@ export function RightInspector({
                 handleCommitClick(false);
               }
             }}
-            className="w-full py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 disabled:hover:bg-emerald-500 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+            className="w-full py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:hover:bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" />
             {committing
               ? 'Committing...'
               : amend
-                ? 'Amend Previous Commit'
-                : `Commit ${stagedList.length} Staged File${stagedList.length === 1 ? '' : 's'}`}
+                ? 'Amend Commit'
+                : `Commit (${stagedList.length})`}
           </button>
         )}
       </div>
@@ -665,8 +650,8 @@ function CommitFileTreeNode({
       <div>
         <div
           onClick={() => onToggleDir(node.fullPath)}
-          style={{ paddingLeft: `${depth * 12 + 8}px` }}
-          className="py-1 pr-2 flex items-center gap-1.5 text-xs text-secondary hover:bg-hover cursor-pointer"
+          style={{ paddingLeft: `${depth * 12 + 6}px` }}
+          className="py-1 pr-2 flex items-center gap-1.5 text-xs text-secondary hover:bg-hover cursor-pointer rounded"
         >
           {isCollapsed ? (
             <ChevronRight className="w-3 h-3 text-muted shrink-0" />
@@ -674,9 +659,9 @@ function CommitFileTreeNode({
             <ChevronDown className="w-3 h-3 text-muted shrink-0" />
           )}
           {isCollapsed ? (
-            <Folder className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+            <Folder className="w-3.5 h-3.5 text-muted shrink-0" />
           ) : (
-            <FolderOpen className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+            <FolderOpen className="w-3.5 h-3.5 text-muted shrink-0" />
           )}
           <span className="truncate font-mono text-[11px]">{node.name}</span>
         </div>
@@ -701,13 +686,13 @@ function CommitFileTreeNode({
 
   return (
     <div
-      style={{ paddingLeft: `${depth * 12 + 10}px` }}
+      style={{ paddingLeft: `${depth * 12 + 8}px` }}
       onClick={() => onOpenDiff({ path: f.path, staged: false, commit: commitSha })}
-      className="py-1.5 pr-2.5 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer"
+      className="py-1.5 pr-2 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer rounded"
     >
       <div className="flex items-center gap-2 min-w-0">
         <span
-          className={`w-4 h-4 rounded border text-[9px] font-mono font-bold inline-flex items-center justify-center shrink-0 ${badge.colorClass}`}
+          className={`w-4 h-4 rounded text-[9px] font-mono font-semibold inline-flex items-center justify-center shrink-0 ${badge.colorClass}`}
         >
           {badge.label}
         </span>
@@ -738,12 +723,12 @@ function WipFileRow({
   return (
     <div
       onClick={onOpenDiff}
-      className="group px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer transition"
+      className="group py-1.5 px-1 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer transition rounded"
     >
       <div className="flex items-center gap-2 min-w-0">
         <span
           title={badge.title}
-          className={`w-5 h-5 rounded border text-[10px] font-mono font-bold inline-flex items-center justify-center shrink-0 ${badge.colorClass}`}
+          className={`w-4 h-4 rounded text-[10px] font-mono font-semibold inline-flex items-center justify-center shrink-0 ${badge.colorClass}`}
         >
           {badge.label}
         </span>
@@ -761,7 +746,7 @@ function WipFileRow({
             type="button"
             onClick={onDiscard}
             title="Discard changes"
-            className="opacity-0 group-hover:opacity-100 p-1 rounded text-muted hover:text-rose-400 hover:bg-panel cursor-pointer"
+            className="opacity-0 group-hover:opacity-100 p-1 rounded text-muted hover:text-rose-400 cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
           </button>
@@ -770,10 +755,10 @@ function WipFileRow({
           type="button"
           onClick={onToggleStage}
           title={staged ? 'Unstage file' : 'Stage file'}
-          className={`p-1 rounded border text-xs cursor-pointer transition ${
+          className={`p-1 rounded-md text-xs cursor-pointer transition ${
             staged
-              ? 'bg-panel border-subtle text-secondary hover:text-rose-300 hover:border-rose-500/40'
-              : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
+              ? 'text-secondary hover:text-rose-300 hover:bg-card'
+              : 'text-emerald-300 hover:bg-emerald-500/15'
           }`}
         >
           {staged ? <Minus className="w-3 h-3" /> : <Plus className="w-3 h-3" />}

@@ -1,4 +1,4 @@
-export type ThemeName = 'kraken-dark' | 'midnight-oled' | 'crisp-light';
+export type ThemeName = 'studio-dark' | 'zed-obsidian' | 'studio-light';
 
 export type AppMode = 'desktop' | 'web' | 'demo';
 
