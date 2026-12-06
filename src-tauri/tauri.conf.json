@@ -64,7 +64,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI3NzE1MDAyQzQwMEIzNjIKUldSaXN3REVBbEJ4Snp0R3NiR0tBOW85bW5melNwVEJPY0Frbk8xK2hkS1kxdGRTNEFGN052M2wK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFBMUU4MjhFRTRCOEMzNkIKUldScnc3amtqb0llR25pdTFRTGppa0lkU3pNQVJpbkU2N2NjdmNFWlpGOWd1eWdVUld4N2ZDMDIK",
       "endpoints": [
         "https://github.com/DuyDev1205/GitTD/releases/latest/download/latest.json"
       ],
