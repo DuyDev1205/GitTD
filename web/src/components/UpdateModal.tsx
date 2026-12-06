@@ -123,7 +123,7 @@ export function UpdateModal({
                 Installed Version
               </div>
               <div className="text-base font-mono font-bold text-primary mt-0.5">
-                v{info?.current_version ?? (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.5')}
+                v{info?.current_version ?? (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.6')}
               </div>
             </div>
             <div className="p-3 rounded-lg bg-panel border border-subtle">

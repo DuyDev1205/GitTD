@@ -1,20 +1,30 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUp,
   ChevronRight,
   Command,
   Download,
+  ExternalLink,
   Folder,
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  GitBranch,
+  Globe,
   HardDrive,
   History,
+  Link2,
+  Lock,
+  RefreshCw,
   Search,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { BrowseResponse, ProviderAccount, ReflogEntry } from '../types/api';
+import type { BrowseResponse, ProviderAccount, ReflogEntry, RemoteRepo } from '../types/api';
+import { AccountSelect, formatAccountDisplay, normalizeProviderHost } from './AccountSelect';
+import { ProviderGlyph } from './Logo';
+import { PROVIDER_CARDS } from './ProviderConnectCards';
 
 function splitBreadcrumbs(fullPath: string): Array<{ label: string; path: string }> {
   if (!fullPath) return [];
@@ -42,6 +52,47 @@ function splitBreadcrumbs(fullPath: string): Array<{ label: string; path: string
   return crumbs;
 }
 
+function joinLocalPath(baseDir: string, folderName: string): string {
+  const trimmed = baseDir.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return folderName;
+  const sep =
+    (trimmed.includes('\\') && !trimmed.includes('/')) || /^[A-Za-z]:/.test(trimmed)
+      ? '\\'
+      : '/';
+  return `${trimmed}${sep}${folderName}`;
+}
+
+function extractHostFromGitUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const httpsMatch = trimmed.match(/^[a-zA-Z]+:\/\/(?:[^@/]+@)?([^/:?#]+)/);
+  if (httpsMatch?.[1]) return httpsMatch[1].toLowerCase();
+  const scpMatch = trimmed.match(/^(?:[^@:\s]+@)?([^:/\s]+):/);
+  if (scpMatch?.[1] && !/^[A-Za-z]$/.test(scpMatch[1])) {
+    return scpMatch[1].toLowerCase();
+  }
+  return null;
+}
+
+function matchAccountForUrl(rawUrl: string, accounts: ProviderAccount[]): ProviderAccount | undefined {
+  const host = extractHostFromGitUrl(rawUrl);
+  if (!host) return undefined;
+  return accounts.find((acc) => normalizeProviderHost(acc.host, acc.kind) === host);
+}
+
+function getApiTokenPageUrl(acc: ProviderAccount): string {
+  const host = normalizeProviderHost(acc.host, acc.kind);
+  if (acc.kind === 'gitlab') {
+    return `https://${host}/-/user_settings/personal_access_tokens?name=Git%20TD&scopes=api,read_user,read_repository,write_repository`;
+  }
+  if (acc.kind === 'github') {
+    return host === 'github.com'
+      ? PROVIDER_CARDS[0].tokenUrl
+      : `https://${host}/settings/tokens/new?description=Git%20TD&scopes=repo,read:user,user:email`;
+  }
+  return PROVIDER_CARDS[2].tokenUrl;
+}
+
 export function RepoManagerModal({
   accounts,
   initialClone,
@@ -66,21 +117,51 @@ export function RepoManagerModal({
   const [initPath, setInitPath] = useState('');
   const [initBranch, setInitBranch] = useState('main');
   const [cloneUrl, setCloneUrl] = useState(initialClone?.url ?? '');
+  const [cloneBaseDir, setCloneBaseDir] = useState(
+    () => localStorage.getItem('gittd_default_clone_dir')?.trim() ?? '',
+  );
   const [cloneDest, setCloneDest] = useState(() => {
     const baseDir = localStorage.getItem('gittd_default_clone_dir')?.trim();
     if (initialClone?.name) {
       if (baseDir) {
-        const sep = baseDir.includes('\\') && !baseDir.includes('/') ? '\\' : '/';
-        return `${baseDir.replace(/[\\/]+$/, '')}${sep}${initialClone.name}`;
+        return joinLocalPath(baseDir, initialClone.name);
       }
       return `D:\\GitLab\\${initialClone.name}`;
     }
     return baseDir || '';
   });
-  const [cloneAccount, setCloneAccount] = useState(initialClone?.accountId ?? '');
+  const manualAuthChoiceRef = useRef(Boolean(initialClone?.accountId));
+  const [cloneAccount, setCloneAccount] = useState(
+    () =>
+      initialClone?.accountId ??
+      (initialClone?.url ? matchAccountForUrl(initialClone.url, accounts)?.id ?? '' : ''),
+  );
   const [cloneDepth, setCloneDepth] = useState('');
+  const userPickedSourceRef = useRef(false);
+  const [cloneSource, setCloneSource] = useState<'url' | string>(() =>
+    initialClone ? 'url' : (accounts[0]?.id ?? 'url'),
+  );
+  const [cloneProtocol, setCloneProtocol] = useState<'https' | 'ssh'>('https');
+  const [accountRepoSearch, setAccountRepoSearch] = useState('');
+  const [accountRepos, setAccountRepos] = useState<RemoteRepo[]>([]);
+  const [loadingAccountRepos, setLoadingAccountRepos] = useState(false);
+  const [accountRepoError, setAccountRepoError] = useState<string | null>(null);
+  const [selectedRemoteRepo, setSelectedRemoteRepo] = useState<RemoteRepo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const selectedSourceAccount = useMemo(
+    () => (cloneSource !== 'url' ? accounts.find((a) => a.id === cloneSource) ?? null : null),
+    [accounts, cloneSource],
+  );
+
+  useEffect(() => {
+    if (!initialClone && !userPickedSourceRef.current && cloneSource === 'url' && accounts[0]) {
+      setCloneSource(accounts[0].id);
+    } else if (cloneSource !== 'url' && !accounts.some((a) => a.id === cloneSource)) {
+      setCloneSource(accounts[0]?.id ?? 'url');
+    }
+  }, [accounts, cloneSource, initialClone]);
 
   const loadDir = async (dir?: string) => {
     setError(null);
@@ -89,6 +170,8 @@ export function RepoManagerModal({
       setBrowseData(res);
       setOpenPath(res.current);
       setFolderFilter('');
+      setCloneBaseDir((prev) => prev || res.current);
+      setCloneDest((prev) => prev || res.current);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to browse directory');
     }
@@ -113,10 +196,17 @@ export function RepoManagerModal({
     }
   };
 
-  const handleNativePick = async (target: 'open' | 'init' | 'clone') => {
+  const handleNativePick = async (target: 'open' | 'init' | 'clone' | 'cloneBase') => {
     setError(null);
     try {
-      const hint = target === 'open' ? openPath : target === 'init' ? initPath : cloneDest;
+      const hint =
+        target === 'open'
+          ? openPath
+          : target === 'init'
+            ? initPath
+            : target === 'cloneBase'
+              ? cloneBaseDir || browseData?.current || ''
+              : cloneDest;
       const picked = await api.pickFolder(hint || undefined);
       if (picked.cancelled || !picked.path) return;
       if (target === 'open') {
@@ -124,11 +214,71 @@ export function RepoManagerModal({
         await loadDir(picked.path);
       } else if (target === 'init') {
         setInitPath(picked.path);
+      } else if (target === 'cloneBase') {
+        setCloneBaseDir(picked.path);
       } else {
         setCloneDest(picked.path);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Native folder picker failed');
+    }
+  };
+
+  const fetchAccountRepos = async (accountId: string, query: string) => {
+    setLoadingAccountRepos(true);
+    setAccountRepoError(null);
+    try {
+      const list = await api.listRemoteRepos(accountId, query);
+      setAccountRepos(list);
+      setSelectedRemoteRepo((prev) =>
+        prev ? list.find((r) => r.id === prev.id) ?? null : null,
+      );
+    } catch (e) {
+      setAccountRepos([]);
+      setAccountRepoError(
+        e instanceof Error ? e.message : 'Failed to load repositories from account',
+      );
+    } finally {
+      setLoadingAccountRepos(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab !== 'clone' || !selectedSourceAccount) return;
+    let cancelled = false;
+    const delay = accountRepoSearch ? 220 : 0;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void fetchAccountRepos(selectedSourceAccount.id, accountRepoSearch);
+      }
+    }, delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, selectedSourceAccount, accountRepoSearch]);
+
+  const executeClone = async (opts: {
+    url: string;
+    destination: string;
+    accountId?: string;
+    depth?: number;
+  }) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.cloneRepo({
+        url: opts.url.trim(),
+        destination: opts.destination.trim(),
+        account_id: opts.accountId || undefined,
+        depth: opts.depth,
+      });
+      await onRepoOpened();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Clone failed');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -411,78 +561,362 @@ export function RepoManagerModal({
           )}
 
           {tab === 'clone' && (
-            <div className="space-y-2.5 p-3 rounded-lg bg-panel border border-subtle">
-              <input
-                type="text"
-                value={cloneUrl}
-                onChange={(e) => setCloneUrl(e.target.value)}
-                placeholder="https://github.com/owner/repo.git"
-                className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={cloneDest}
-                  onChange={(e) => setCloneDest(e.target.value)}
-                  placeholder="Destination local directory"
-                  className="flex-1 px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
-                />
+            <div className="space-y-3 p-3 rounded-lg bg-panel border border-subtle">
+              {/* GitKraken-style Source Bar */}
+              <div
+                data-testid="clone-source-bar"
+                className="flex items-center gap-1.5 flex-wrap pb-2.5 border-b border-subtle"
+              >
                 <button
                   type="button"
-                  onClick={() => handleNativePick('clone')}
-                  className="px-3 py-1.5 rounded-md bg-card border border-cyan-500/50 text-xs text-cyan-300 font-semibold flex items-center gap-1.5 cursor-pointer"
+                  data-testid="clone-source-url"
+                  onClick={() => {
+                    userPickedSourceRef.current = true;
+                    setError(null);
+                    setCloneSource('url');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                    cloneSource === 'url'
+                      ? 'bg-card border-cyan-500/60 text-cyan-300 shadow-xs'
+                      : 'bg-canvas border-subtle text-secondary hover:text-primary hover:border-strong'
+                  }`}
                 >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  Choose Folder...
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Clone with URL</span>
                 </button>
+
+                {accounts.map((acc) => {
+                  const disp = formatAccountDisplay(acc);
+                  const active = cloneSource === acc.id;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      data-testid={`clone-source-account-${acc.kind}`}
+                      onClick={() => {
+                        userPickedSourceRef.current = true;
+                        setError(null);
+                        setSelectedRemoteRepo(null);
+                        setCloneSource(acc.id);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                        active
+                          ? `${disp.activePillClass} shadow-xs`
+                          : 'bg-canvas border-subtle text-secondary hover:text-primary hover:border-strong'
+                      }`}
+                    >
+                      <ProviderGlyph kind={acc.kind} className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate max-w-[210px]">{disp.pillLabel}</span>
+                    </button>
+                  );
+                })}
+
+                {accounts.length === 0 && (
+                  <span className="text-[11px] text-muted px-2">
+                    Connect GitHub / GitLab in Settings to browse &amp; 1-click clone
+                  </span>
+                )}
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <select
-                  value={cloneAccount}
-                  onChange={(e) => setCloneAccount(e.target.value)}
-                  className="px-3 py-1.5 rounded-md bg-input border border-subtle text-xs text-primary"
-                >
-                  <option value="">Public / System SSH</option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label} (@{a.username})
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="number"
-                  value={cloneDepth}
-                  onChange={(e) => setCloneDepth(e.target.value)}
-                  placeholder="Shallow depth (optional)"
-                  className="px-3 py-1.5 rounded-md bg-input border border-subtle text-xs text-primary"
-                />
-              </div>
-              <button
-                type="button"
-                disabled={busy || !cloneUrl.trim() || !cloneDest.trim()}
-                onClick={async () => {
-                  setBusy(true);
-                  setError(null);
-                  try {
-                    await api.cloneRepo({
-                      url: cloneUrl.trim(),
-                      destination: cloneDest.trim(),
-                      account_id: cloneAccount || undefined,
-                      depth: cloneDepth ? Number(cloneDepth) : undefined,
-                    });
-                    await onRepoOpened();
-                    onClose();
-                  } catch (e) {
-                    setError(e instanceof Error ? e.message : 'Clone failed');
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="w-full py-2 rounded-md bg-cyan-500 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                {busy ? 'Cloning...' : 'Clone Repository'}
-              </button>
+
+              {cloneSource !== 'url' && selectedSourceAccount ? (
+                <div data-testid="clone-account-repos" className="space-y-2.5">
+                  {/* Search + Refresh + HTTPS/SSH Toggle */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={accountRepoSearch}
+                        onChange={(e) => setAccountRepoSearch(e.target.value)}
+                        placeholder={`Filter ${formatAccountDisplay(selectedSourceAccount).providerName} repositories...`}
+                        className="w-full pl-8 pr-3 py-1.5 rounded-md bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-xs text-primary"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={loadingAccountRepos}
+                      onClick={() =>
+                        void fetchAccountRepos(selectedSourceAccount.id, accountRepoSearch)
+                      }
+                      className="px-2.5 py-1.5 rounded-md bg-card border border-subtle hover:border-strong text-xs text-secondary hover:text-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${loadingAccountRepos ? 'animate-spin text-cyan-400' : ''}`}
+                      />
+                      Refresh
+                    </button>
+
+                    <div className="flex items-center rounded-md bg-canvas border border-subtle p-0.5 text-[11px] font-semibold">
+                      {(['https', 'ssh'] as const).map((proto) => (
+                        <button
+                          key={proto}
+                          type="button"
+                          onClick={() => setCloneProtocol(proto)}
+                          className={`px-2 py-1 rounded uppercase transition cursor-pointer ${
+                            cloneProtocol === proto
+                              ? 'bg-card text-cyan-300 border border-cyan-500/40'
+                              : 'text-secondary hover:text-primary border border-transparent'
+                          }`}
+                        >
+                          {proto}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Destination Base Folder */}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={cloneBaseDir}
+                      onChange={(e) => setCloneBaseDir(e.target.value)}
+                      placeholder="Destination base folder (e.g. D:\GitLab)"
+                      className="flex-1 px-3 py-1.5 rounded-md bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-xs font-mono text-primary"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleNativePick('cloneBase')}
+                      className="px-3 py-1.5 rounded-md bg-card border border-cyan-500/50 hover:bg-cyan-500/10 text-xs text-cyan-300 font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      Choose Folder...
+                    </button>
+                  </div>
+
+                  {/* Repo List or Smart 403 / Scope-Limited Fallback */}
+                  {accountRepoError ? (
+                    <div
+                      data-testid="clone-account-repos-error"
+                      className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/40 space-y-2.5 text-xs"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <div className="space-y-1 min-w-0">
+                          <div className="font-semibold text-amber-200">
+                            Unable to list repositories for{' '}
+                            {formatAccountDisplay(selectedSourceAccount).pillLabel}
+                          </div>
+                          <div className="text-secondary leading-relaxed">
+                            {selectedSourceAccount.kind === 'gitlab'
+                              ? 'GitLab Browser OAuth tokens grant read/write repository access for Git clone, pull, and push, while listing projects via API requires a token with read_api / api scope.'
+                              : 'This connection could not list repositories via API right now. You can still clone any repository directly by URL using this connected account.'}
+                          </div>
+                          <div className="text-[11px] font-mono text-amber-300/90 break-words">
+                            {accountRepoError}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            manualAuthChoiceRef.current = true;
+                            setCloneAccount(selectedSourceAccount.id);
+                            setCloneSource('url');
+                            userPickedSourceRef.current = true;
+                          }}
+                          className="px-3 py-1.5 rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer"
+                        >
+                          Switch to Clone with URL (
+                          {formatAccountDisplay(selectedSourceAccount).providerName} pre-selected)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void api.openExternalUrl(getApiTokenPageUrl(selectedSourceAccount))
+                          }
+                          className="px-3 py-1.5 rounded-md bg-card border border-subtle hover:border-strong text-xs text-primary font-semibold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-cyan-400" />
+                          Open {formatAccountDisplay(selectedSourceAccount).providerName} API Token
+                          Page →
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg bg-canvas border border-subtle max-h-60 overflow-y-auto divide-y divide-subtle">
+                      {loadingAccountRepos && accountRepos.length === 0 ? (
+                        <div className="py-8 text-center text-xs text-muted">
+                          Loading repositories from{' '}
+                          {formatAccountDisplay(selectedSourceAccount).providerName}...
+                        </div>
+                      ) : accountRepos.length === 0 ? (
+                        <div className="py-8 text-center text-xs text-muted">
+                          No matching repositories found.
+                        </div>
+                      ) : (
+                        accountRepos.map((repo) => {
+                          const isSelected = selectedRemoteRepo?.id === repo.id;
+                          const targetDir = joinLocalPath(cloneBaseDir, repo.name);
+                          const targetUrl =
+                            cloneProtocol === 'ssh' && repo.ssh_url ? repo.ssh_url : repo.clone_url;
+                          return (
+                            <div
+                              key={repo.id}
+                              onClick={() => setSelectedRemoteRepo(repo)}
+                              className={`px-3 py-2 flex items-center justify-between gap-3 text-xs transition cursor-pointer ${
+                                isSelected
+                                  ? 'bg-cyan-500/10 border-l-2 border-l-cyan-400'
+                                  : 'hover:bg-hover/60'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {repo.private ? (
+                                    <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                  ) : (
+                                    <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                  )}
+                                  <span className="font-semibold text-primary truncate">
+                                    {repo.full_name}
+                                  </span>
+                                  {repo.default_branch && (
+                                    <span className="px-1.5 py-0.5 rounded bg-panel border border-subtle text-[10px] font-mono text-secondary inline-flex items-center gap-1 shrink-0">
+                                      <GitBranch className="w-2.5 h-2.5" />
+                                      {repo.default_branch}
+                                    </span>
+                                  )}
+                                  {repo.language && (
+                                    <span className="text-[10px] text-muted shrink-0">
+                                      {repo.language}
+                                    </span>
+                                  )}
+                                </div>
+                                {repo.description && (
+                                  <div className="text-[11px] text-muted truncate">
+                                    {repo.description}
+                                  </div>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={busy || !cloneBaseDir.trim() || !targetUrl}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void executeClone({
+                                    url: targetUrl,
+                                    destination: targetDir,
+                                    accountId:
+                                      cloneProtocol === 'https'
+                                        ? selectedSourceAccount.id
+                                        : undefined,
+                                  });
+                                }}
+                                className="px-2.5 py-1 rounded-md bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                {busy && isSelected ? 'Cloning...' : 'Clone'}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+
+                  {selectedRemoteRepo && !accountRepoError && (
+                    <div className="px-3 py-2 rounded-md bg-canvas border border-cyan-500/35 flex items-center justify-between gap-3 text-xs">
+                      <div className="min-w-0">
+                        <span className="text-muted">Target folder: </span>
+                        <span className="font-mono text-cyan-300 break-all">
+                          {joinLocalPath(cloneBaseDir, selectedRemoteRepo.name)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy || !cloneBaseDir.trim()}
+                        onClick={() => {
+                          const targetUrl =
+                            cloneProtocol === 'ssh' && selectedRemoteRepo.ssh_url
+                              ? selectedRemoteRepo.ssh_url
+                              : selectedRemoteRepo.clone_url;
+                          void executeClone({
+                            url: targetUrl,
+                            destination: joinLocalPath(cloneBaseDir, selectedRemoteRepo.name),
+                            accountId:
+                              cloneProtocol === 'https' ? selectedSourceAccount.id : undefined,
+                          });
+                        }}
+                        className="px-3 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer"
+                      >
+                        {busy ? 'Cloning...' : `Clone ${selectedRemoteRepo.name}`}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <input
+                    type="text"
+                    value={cloneUrl}
+                    onChange={(e) => {
+                      const nextUrl = e.target.value;
+                      setCloneUrl(nextUrl);
+                      if (!manualAuthChoiceRef.current) {
+                        const matched = matchAccountForUrl(nextUrl, accounts);
+                        setCloneAccount(matched?.id ?? '');
+                      }
+                    }}
+                    placeholder="https://github.com/owner/repo.git"
+                    className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-xs font-mono text-primary"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={cloneDest}
+                      onChange={(e) => setCloneDest(e.target.value)}
+                      placeholder="Destination local directory"
+                      className="flex-1 px-3 py-1.5 rounded-md bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-xs font-mono text-primary"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleNativePick('clone')}
+                      className="px-3 py-1.5 rounded-md bg-card border border-cyan-500/50 text-xs text-cyan-300 font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      Choose Folder...
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <AccountSelect
+                      accounts={accounts}
+                      value={cloneAccount}
+                      onChange={(id) => {
+                        manualAuthChoiceRef.current = true;
+                        setCloneAccount(id);
+                      }}
+                      allowPublicSsh
+                      testId="clone-auth-select"
+                    />
+                    <input
+                      type="number"
+                      value={cloneDepth}
+                      onChange={(e) => setCloneDepth(e.target.value)}
+                      placeholder="Shallow depth (optional)"
+                      className="px-3 py-1.5 rounded-md bg-input border border-subtle text-xs text-primary"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy || !cloneUrl.trim() || !cloneDest.trim()}
+                    onClick={() =>
+                      void executeClone({
+                        url: cloneUrl,
+                        destination: cloneDest,
+                        accountId: cloneAccount || undefined,
+                        depth: cloneDepth ? Number(cloneDepth) : undefined,
+                      })
+                    }
+                    className="w-full py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {busy ? 'Cloning...' : 'Clone Repository'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

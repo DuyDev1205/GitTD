@@ -19,6 +19,7 @@ import type {
   RemoteRepo,
   SshKeyItem,
 } from '../types/api';
+import { AccountSelect } from './AccountSelect';
 import { ProviderConnectCards } from './ProviderConnectCards';
 
 interface IntegrationsHubProps {
@@ -134,17 +135,13 @@ export function IntegrationsHub({
 
           <div className="flex items-center gap-2">
             {accounts.length > 0 && (
-              <select
+              <AccountSelect
+                accounts={accounts}
                 value={selectedAccountId}
-                onChange={(e) => setSelectedAccountId(e.target.value)}
-                className="px-2.5 py-1 rounded-md bg-input border border-subtle text-xs text-primary"
-              >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.label} (@{acc.username})
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedAccountId}
+                compact
+                testId="integrations-account-select"
+              />
             )}
             <button type="button" onClick={onClose} className="p-1.5 rounded hover:bg-hover text-secondary cursor-pointer">
               <X className="w-4 h-4" />

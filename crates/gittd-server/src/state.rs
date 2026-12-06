@@ -382,16 +382,85 @@ pub fn generate_session_token() -> String {
     hex::encode(bytes)
 }
 
+pub fn normalize_provider_host(host: &str, kind: ProviderKind) -> String {
+    let lower = host.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "api.github.com" => "github.com".to_string(),
+        "api.bitbucket.org" => "bitbucket.org".to_string(),
+        "" => match kind {
+            ProviderKind::GitHub => "github.com".to_string(),
+            ProviderKind::GitLab => "gitlab.com".to_string(),
+            ProviderKind::Bitbucket => "bitbucket.org".to_string(),
+        },
+        _ => lower,
+    }
+}
+
 pub fn provider_host_from_base(base_url: &str, kind: ProviderKind) -> String {
     if let Ok(parsed) = url::Url::parse(base_url) {
         if let Some(host) = parsed.host_str() {
-            return host.to_string();
+            return normalize_provider_host(host, kind);
         }
     }
+    normalize_provider_host("", kind)
+}
+
+pub fn default_provider_display_name(kind: ProviderKind) -> &'static str {
     match kind {
-        ProviderKind::GitHub => "github.com".to_string(),
-        ProviderKind::GitLab => "gitlab.com".to_string(),
-        ProviderKind::Bitbucket => "bitbucket.org".to_string(),
+        ProviderKind::GitHub => "GitHub",
+        ProviderKind::GitLab => "GitLab",
+        ProviderKind::Bitbucket => "Bitbucket",
+    }
+}
+
+pub fn is_default_provider_host(kind: ProviderKind, host: &str) -> bool {
+    let norm = normalize_provider_host(host, kind);
+    matches!(
+        (kind, norm.as_str()),
+        (ProviderKind::GitHub, "github.com")
+            | (ProviderKind::GitLab, "gitlab.com")
+            | (ProviderKind::Bitbucket, "bitbucket.org")
+    )
+}
+
+pub fn format_default_account_label(kind: ProviderKind, username: &str, host: &str) -> String {
+    let provider_name = default_provider_display_name(kind);
+    let norm_host = normalize_provider_host(host, kind);
+    let clean_user = username.trim();
+    let is_generic = clean_user.is_empty()
+        || matches!(
+            clean_user.to_ascii_lowercase().as_str(),
+            "oauth2" | "x-token-auth" | "git"
+        );
+    if is_generic {
+        format!("{provider_name} · {norm_host}")
+    } else if is_default_provider_host(kind, &norm_host) {
+        format!("{provider_name} · @{clean_user}")
+    } else {
+        format!("{provider_name} · @{clean_user} ({norm_host})")
+    }
+}
+
+pub fn normalize_legacy_account_label(
+    label: &str,
+    kind: ProviderKind,
+    username: &str,
+    host: &str,
+) -> String {
+    let trimmed = label.trim();
+    let norm_host = normalize_provider_host(host, kind);
+    let lower = trimmed.to_ascii_lowercase();
+    let is_legacy = trimmed.is_empty()
+        || lower.ends_with("(api.github.com)")
+        || lower.ends_with("(api.bitbucket.org)")
+        || lower.starts_with("oauth2 (")
+        || lower.starts_with("x-token-auth (")
+        || lower.starts_with("git (")
+        || trimmed == format!("{username} ({norm_host})");
+    if is_legacy {
+        format_default_account_label(kind, username, &norm_host)
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -420,13 +489,26 @@ fn load_persisted_accounts(path: &Path) -> Vec<StoredAccount> {
 
     metas
         .into_iter()
-        .map(|m| StoredAccount {
-            metadata: m.metadata,
-            label: m.label,
-            host: m.host,
-            created_at: m.created_at,
-            token: SecretToken::new(""),
-            username_for_git: m.username_for_git,
+        .map(|m| {
+            let host = if m.host.trim().is_empty() {
+                provider_host_from_base(&m.metadata.base_url, m.metadata.provider)
+            } else {
+                normalize_provider_host(&m.host, m.metadata.provider)
+            };
+            let label = normalize_legacy_account_label(
+                &m.label,
+                m.metadata.provider,
+                &m.metadata.username,
+                &host,
+            );
+            StoredAccount {
+                metadata: m.metadata,
+                label,
+                host,
+                created_at: m.created_at,
+                token: SecretToken::new(""),
+                username_for_git: m.username_for_git,
+            }
         })
         .collect()
 }

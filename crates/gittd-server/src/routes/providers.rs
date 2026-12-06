@@ -22,8 +22,8 @@ use crate::dto::{DeviceCodePollDto, ProviderAccountDto};
 use crate::error::ApiError;
 use crate::routes::{spawn_external_browser, validate_external_https_url};
 use crate::state::{
-    generate_session_token, provider_host_from_base, AppState, OAuthSessionRecord, PkcePending,
-    StoredAccount,
+    format_default_account_label, generate_session_token, provider_host_from_base, AppState,
+    OAuthSessionRecord, PkcePending, StoredAccount,
 };
 
 #[derive(Debug, Serialize)]
@@ -147,7 +147,9 @@ async fn save_connected_account(
     let host = provider_host_from_base(&metadata.base_url, metadata.provider);
     let display_label = label
         .filter(|l| !l.trim().is_empty())
-        .unwrap_or_else(|| format!("{} ({})", metadata.username, host));
+        .unwrap_or_else(|| {
+            format_default_account_label(metadata.provider, &metadata.username, &host)
+        });
     let username_for_git = metadata.username.clone();
     let stored = StoredAccount {
         metadata,
@@ -1769,5 +1771,56 @@ mod tests {
 
         let pat_client = gitlab_client_for(&make_account("pat")).unwrap();
         assert!(format!("{pat_client:?}").contains("Pat"));
+    }
+
+    #[test]
+    fn provider_host_and_default_account_labels_are_normalized() {
+        assert_eq!(
+            provider_host_from_base("https://api.github.com", ProviderKind::GitHub),
+            "github.com"
+        );
+        assert_eq!(
+            provider_host_from_base("https://api.bitbucket.org/2.0", ProviderKind::Bitbucket),
+            "bitbucket.org"
+        );
+        assert_eq!(
+            format_default_account_label(ProviderKind::GitHub, "DuyDev1205", "api.github.com"),
+            "GitHub · @DuyDev1205"
+        );
+        assert_eq!(
+            format_default_account_label(ProviderKind::GitLab, "oauth2", "gitlab.com"),
+            "GitLab · gitlab.com"
+        );
+        assert_eq!(
+            format_default_account_label(ProviderKind::GitLab, "alice", "git.example.com"),
+            "GitLab · @alice (git.example.com)"
+        );
+        assert_eq!(
+            crate::state::normalize_legacy_account_label(
+                "DuyDev1205 (api.github.com)",
+                ProviderKind::GitHub,
+                "DuyDev1205",
+                "github.com"
+            ),
+            "GitHub · @DuyDev1205"
+        );
+        assert_eq!(
+            crate::state::normalize_legacy_account_label(
+                "oauth2 (gitlab.com)",
+                ProviderKind::GitLab,
+                "oauth2",
+                "gitlab.com"
+            ),
+            "GitLab · gitlab.com"
+        );
+        assert_eq!(
+            crate::state::normalize_legacy_account_label(
+                "Work GitHub",
+                ProviderKind::GitHub,
+                "DuyDev1205",
+                "github.com"
+            ),
+            "Work GitHub"
+        );
     }
 }
