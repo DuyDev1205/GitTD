@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
+import { api } from '../api/client';
 import type {
   CommitDetailResponse,
   CommitFileChange,
@@ -139,8 +140,16 @@ export const RightInspector = memo(function RightInspector({
   const [committing, setCommitting] = useState(false);
   const [confirmOverride, setConfirmOverride] = useState(false);
   const [showRawGpg, setShowRawGpg] = useState(false);
-  const [fileViewMode, setFileViewMode] = useState<'path' | 'tree'>('path');
+  const [fileViewMode, setFileViewMode] = useState<'path' | 'tree'>(() =>
+    localStorage.getItem('gittd_inspector_file_view') === 'tree' ? 'tree' : 'path',
+  );
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+
+  const changeFileViewMode = (next: 'path' | 'tree') => {
+    setFileViewMode(next);
+    localStorage.setItem('gittd_inspector_file_view', next);
+    api.saveUiPrefs({ inspectorFileView: next }).catch(() => {});
+  };
 
   const unstagedAll = [...(status?.unstaged ?? []), ...(status?.untracked ?? [])];
   const stagedList = status?.staged ?? [];
@@ -344,7 +353,8 @@ export const RightInspector = memo(function RightInspector({
               <div className="flex rounded-md bg-input border border-subtle p-0.5 text-[11px]">
                 <button
                   type="button"
-                  onClick={() => setFileViewMode('path')}
+                  data-testid="inspector-view-path"
+                  onClick={() => changeFileViewMode('path')}
                   className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
                     fileViewMode === 'path' ? 'bg-card text-primary font-medium' : 'text-muted hover:text-primary'
                   }`}
@@ -354,7 +364,8 @@ export const RightInspector = memo(function RightInspector({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFileViewMode('tree')}
+                  data-testid="inspector-view-tree"
+                  onClick={() => changeFileViewMode('tree')}
                   className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
                     fileViewMode === 'tree' ? 'bg-card text-primary font-medium' : 'text-muted hover:text-primary'
                   }`}

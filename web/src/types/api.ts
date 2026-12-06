@@ -228,6 +228,7 @@ export interface DiffResponse {
   additions: number;
   deletions: number;
   hunks: DiffHunk[];
+  summary_note?: string | null;
 }
 
 export interface BlameLine {

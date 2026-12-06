@@ -284,6 +284,19 @@ class GitTdApiClient {
     return normalizeReposResponse(raw);
   }
 
+  // --- UI Preferences (Disk-backed) ---
+
+  async getUiPrefs(): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('/api/v1/ui/prefs');
+  }
+
+  async saveUiPrefs(patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('/api/v1/ui/prefs', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    });
+  }
+
   // --- Auto-Updater (Desktop only) ---
 
   async checkForUpdates(): Promise<UpdateCheckResponse> {

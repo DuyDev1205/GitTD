@@ -1628,9 +1628,18 @@ pub async fn get_diff(
     }
 
     let raw = if let Some(sha) = commit {
-        let mut args = vec!["diff-tree", "-p", "--root", "-M", "--unified=3", sha];
+        let mut args = vec![
+            "show",
+            "-m",
+            "--first-parent",
+            "--root",
+            "-M",
+            "--format=",
+            "--unified=3",
+            sha,
+            "--",
+        ];
         if let Some(p) = path {
-            args.push("--");
             args.push(p);
         }
         run_git_raw(Some(&canonical), &args, None, None)
@@ -1683,7 +1692,17 @@ pub async fn get_commit_diffs(repo: &Path, sha: &str) -> Result<Vec<FileDiff>> {
     validate_ref_or_rev(sha, "sha")?;
     let out = run_git_in_repo(
         repo,
-        &["diff-tree", "-p", "--root", "-M", "--unified=3", sha],
+        &[
+            "show",
+            "-m",
+            "--first-parent",
+            "--root",
+            "-M",
+            "--format=",
+            "--unified=3",
+            sha,
+            "--",
+        ],
         None,
         None,
     )

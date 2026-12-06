@@ -5,6 +5,7 @@ pub mod security;
 
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::middleware;
 use axum::routing::{delete, get, post};
@@ -12,6 +13,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 
 use crate::assets::static_asset_handler;
+use crate::error::ApiError;
 use crate::security_mw::{loopback_and_auth_middleware, security_headers_middleware};
 use crate::state::AppState;
 use crate::updater::{update_apply_handler, update_check_handler};
@@ -52,10 +54,39 @@ async fn auth_bootstrap_handler(State(state): State<Arc<AppState>>) -> Json<Auth
     })
 }
 
+async fn ui_prefs_get_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(serde_json::Value::Object(state.get_ui_prefs().await))
+}
+
+async fn ui_prefs_post_handler(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    const MAX_UI_PREFS_BYTES: usize = 64 * 1024;
+    if body.len() > MAX_UI_PREFS_BYTES {
+        return Err(ApiError::bad_request("ui prefs payload exceeds 64KB limit"));
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request(format!("invalid ui prefs JSON: {e}")))?;
+    let patch = match parsed {
+        serde_json::Value::Object(map) => map,
+        _ => return Err(ApiError::bad_request("ui prefs payload must be a JSON object")),
+    };
+    let merged = state
+        .merge_ui_prefs(patch)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(serde_json::Value::Object(merged)))
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/health", get(health_handler))
         .route("/auth/bootstrap", get(auth_bootstrap_handler))
+        .route(
+            "/ui/prefs",
+            get(ui_prefs_get_handler).post(ui_prefs_post_handler),
+        )
         // Repositories
         .route("/repos", get(repos::list_repos))
         .route("/repos/open", post(repos::open_repo_handler))

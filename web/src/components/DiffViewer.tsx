@@ -87,11 +87,19 @@ function buildPairedHighlights(lines: DiffLine[]): Map<number, WordSpan[]> {
 
 export function DiffViewer({ repo, target, onClose, onStagePatch }: DiffViewerProps) {
   const [tab, setTab] = useState<'diff' | 'blame'>('diff');
-  const [layout, setLayout] = useState<'unified' | 'split'>('unified');
+  const [layout, setLayout] = useState<'unified' | 'split'>(() =>
+    localStorage.getItem('gittd_diff_layout') === 'split' ? 'split' : 'unified',
+  );
   const [diff, setDiff] = useState<DiffResponse | null>(null);
   const [blame, setBlame] = useState<BlameResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [copiedPath, setCopiedPath] = useState(false);
+
+  const changeLayout = (next: 'unified' | 'split') => {
+    setLayout(next);
+    localStorage.setItem('gittd_diff_layout', next);
+    api.saveUiPrefs({ diffLayout: next }).catch(() => {});
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -104,6 +112,7 @@ export function DiffViewer({ repo, target, onClose, onStagePatch }: DiffViewerPr
   };
 
   useEffect(() => {
+    setBlame(null);
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repo, target.path, target.staged, target.commit]);
@@ -178,7 +187,8 @@ export function DiffViewer({ repo, target, onClose, onStagePatch }: DiffViewerPr
               <div className="flex rounded-md bg-canvas border border-subtle p-0.5">
                 <button
                   type="button"
-                  onClick={() => setLayout('unified')}
+                  data-testid="diff-layout-unified"
+                  onClick={() => changeLayout('unified')}
                   title="Unified Diff"
                   className={`px-2 py-1 rounded text-xs flex items-center gap-1 cursor-pointer ${
                     layout === 'unified' ? 'bg-card text-cyan-300' : 'text-secondary hover:text-primary'
@@ -189,7 +199,8 @@ export function DiffViewer({ repo, target, onClose, onStagePatch }: DiffViewerPr
                 </button>
                 <button
                   type="button"
-                  onClick={() => setLayout('split')}
+                  data-testid="diff-layout-split"
+                  onClick={() => changeLayout('split')}
                   title="Side-by-Side Split Diff"
                   className={`px-2 py-1 rounded text-xs flex items-center gap-1 cursor-pointer ${
                     layout === 'split' ? 'bg-card text-cyan-300' : 'text-secondary hover:text-primary'
@@ -240,7 +251,9 @@ export function DiffViewer({ repo, target, onClose, onStagePatch }: DiffViewerPr
           ) : diff?.is_binary ? (
             <div className="p-10 text-center text-secondary">Binary file diff is not displayed.</div>
           ) : (diff?.hunks ?? []).length === 0 ? (
-            <div className="p-10 text-center text-muted">No changes in this diff view.</div>
+            <div className="p-10 text-center text-muted">
+              {diff?.summary_note || 'No changes in this diff view.'}
+            </div>
           ) : (
             <div className="divide-y divide-subtle">
               {diff!.hunks.map((hunk, hIdx) => {
@@ -355,17 +368,47 @@ function SplitHunkTable({
   lines: DiffLine[];
   highlights?: Map<number, WordSpan[]>;
 }) {
-  const indexed = lines.map((line, idx) => ({ line, idx }));
-  const left = indexed.filter((item) => item.line.kind !== 'add');
-  const right = indexed.filter((item) => item.line.kind !== 'del');
-  const rows = Math.max(left.length, right.length);
+  const pairedRows = useMemo(() => {
+    const indexed = lines.map((line, idx) => ({ line, idx }));
+    const rows: Array<{
+      left: { line: DiffLine; idx: number } | null;
+      right: { line: DiffLine; idx: number } | null;
+    }> = [];
+    let i = 0;
+    while (i < indexed.length) {
+      const cur = indexed[i];
+      if (cur.line.kind === 'context') {
+        rows.push({ left: cur, right: cur });
+        i += 1;
+      } else {
+        const dels: Array<{ line: DiffLine; idx: number }> = [];
+        const adds: Array<{ line: DiffLine; idx: number }> = [];
+        while (i < indexed.length && indexed[i].line.kind === 'del') {
+          dels.push(indexed[i]);
+          i += 1;
+        }
+        while (i < indexed.length && indexed[i].line.kind === 'add') {
+          adds.push(indexed[i]);
+          i += 1;
+        }
+        const blockLen = Math.max(dels.length, adds.length);
+        for (let k = 0; k < blockLen; k += 1) {
+          rows.push({
+            left: dels[k] ?? null,
+            right: adds[k] ?? null,
+          });
+        }
+      }
+    }
+    return rows;
+  }, [lines]);
 
   return (
     <table className="w-full border-collapse table-fixed">
       <tbody>
-        {Array.from({ length: rows }).map((_, rowIdx) => {
-          const lItem = left[rowIdx];
-          const rItem = right[rowIdx];
+        {pairedRows.map((row, rowIdx) => {
+          const lItem = row.left;
+          const rItem = row.right;
           const lSpans = lItem ? highlights?.get(lItem.idx) : undefined;
           const rSpans = rItem ? highlights?.get(rItem.idx) : undefined;
 
@@ -375,14 +418,20 @@ function SplitHunkTable({
                 className={`w-12 px-2 py-0.5 text-right select-none border-r border-subtle ${
                   lItem?.line.kind === 'del'
                     ? 'border-l-[3px] border-l-rose-400 text-rose-300'
-                    : 'border-l-[3px] border-l-transparent text-muted'
+                    : lItem
+                      ? 'border-l-[3px] border-l-transparent text-muted'
+                      : 'border-l-[3px] border-l-transparent bg-panel/35 text-muted'
                 }`}
               >
                 {lItem?.line.old_line ?? ''}
               </td>
               <td
                 className={`w-1/2 px-2 py-0.5 whitespace-pre overflow-x-hidden text-ellipsis border-r border-subtle ${
-                  lItem?.line.kind === 'del' ? 'bg-[var(--diff-del-bg)] text-rose-200' : 'text-primary'
+                  lItem?.line.kind === 'del'
+                    ? 'bg-[var(--diff-del-bg)] text-rose-200'
+                    : lItem
+                      ? 'text-primary'
+                      : 'bg-panel/35'
                 }`}
               >
                 {lSpans
@@ -397,14 +446,20 @@ function SplitHunkTable({
                 className={`w-12 px-2 py-0.5 text-right select-none border-r border-subtle ${
                   rItem?.line.kind === 'add'
                     ? 'border-l-[3px] border-l-emerald-400 text-emerald-300'
-                    : 'border-l-[3px] border-l-transparent text-muted'
+                    : rItem
+                      ? 'border-l-[3px] border-l-transparent text-muted'
+                      : 'border-l-[3px] border-l-transparent bg-panel/35 text-muted'
                 }`}
               >
                 {rItem?.line.new_line ?? ''}
               </td>
               <td
                 className={`w-1/2 px-2 py-0.5 whitespace-pre overflow-x-hidden text-ellipsis ${
-                  rItem?.line.kind === 'add' ? 'bg-[var(--diff-add-bg)] text-emerald-200' : 'text-primary'
+                  rItem?.line.kind === 'add'
+                    ? 'bg-[var(--diff-add-bg)] text-emerald-200'
+                    : rItem
+                      ? 'text-primary'
+                      : 'bg-panel/35'
                 }`}
               >
                 {rSpans

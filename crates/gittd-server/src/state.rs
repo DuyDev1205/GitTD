@@ -91,6 +91,7 @@ pub struct AppState {
     pub accounts: Mutex<Vec<StoredAccount>>,
     pub pkce_states: Mutex<HashMap<String, PkcePending>>,
     pub commit_detail_cache: Mutex<HashMap<(String, String), CommitDetailDto>>,
+    pub ui_prefs: Mutex<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl AppState {
@@ -104,6 +105,7 @@ impl AppState {
         let vault = Vault::new(data_dir.join("gittd.vault"));
         let audit = AuditLog::new(data_dir.join("gittd-audit.jsonl"));
         let accounts = load_persisted_accounts(&data_dir.join("accounts.json"));
+        let ui_prefs = load_ui_prefs(&data_dir.join("ui-prefs.json"));
 
         Arc::new(Self {
             session_token,
@@ -119,6 +121,7 @@ impl AppState {
             accounts: Mutex::new(accounts),
             pkce_states: Mutex::new(HashMap::new()),
             commit_detail_cache: Mutex::new(HashMap::new()),
+            ui_prefs: Mutex::new(ui_prefs),
         })
     }
 
@@ -321,6 +324,24 @@ impl AppState {
             }
         }
     }
+
+    pub async fn get_ui_prefs(&self) -> serde_json::Map<String, serde_json::Value> {
+        self.ui_prefs.lock().await.clone()
+    }
+
+    pub async fn merge_ui_prefs(
+        &self,
+        patch: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        let mut guard = self.ui_prefs.lock().await;
+        let mut next = guard.clone();
+        for (k, v) in patch {
+            next.insert(k, v);
+        }
+        save_ui_prefs_atomic(&self.data_dir.join("ui-prefs.json"), &next)?;
+        *guard = next.clone();
+        Ok(next)
+    }
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -388,4 +409,31 @@ fn load_persisted_accounts(path: &Path) -> Vec<StoredAccount> {
             username_for_git: m.username_for_git,
         })
         .collect()
+}
+
+fn load_ui_prefs(path: &Path) -> serde_json::Map<String, serde_json::Value> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| match v {
+            serde_json::Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn save_ui_prefs_atomic(
+    path: &Path,
+    prefs: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(&serde_json::Value::Object(prefs.clone()))
+        .map_err(|e| format!("failed to serialize ui prefs: {e}"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create ui prefs dir: {e}"))?;
+    }
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, json).map_err(|e| format!("failed to write temp ui prefs: {e}"))?;
+    fs::rename(&tmp_path, path).map_err(|e| format!("failed to persist ui prefs: {e}"))?;
+    Ok(())
 }

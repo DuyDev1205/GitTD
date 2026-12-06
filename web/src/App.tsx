@@ -125,11 +125,26 @@ export function App() {
   const [pushRejected, setPushRejected] = useState<PushRejectedInfo | null>(null);
 
   // Resizable Pane Widths & Visibility
-  const [sidebarWidth, setSidebarWidth] = useState(228);
-  const [inspectorWidth, setInspectorWidth] = useState(340);
-  const [showSidebar, setShowSidebar] = useState(true);
-  const [showInspector, setShowInspector] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const raw = Number(localStorage.getItem('gittd_sidebar_width'));
+    return Number.isFinite(raw) && raw >= 190 && raw <= 420 ? raw : 228;
+  });
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
+    const raw = Number(localStorage.getItem('gittd_inspector_width'));
+    return Number.isFinite(raw) && raw >= 290 && raw <= 580 ? raw : 340;
+  });
+  const [showSidebar, setShowSidebar] = useState<boolean>(
+    () => localStorage.getItem('gittd_show_sidebar') !== 'false',
+  );
+  const [showInspector, setShowInspector] = useState<boolean>(
+    () => localStorage.getItem('gittd_show_inspector') !== 'false',
+  );
   const draggingRef = useRef<'left' | 'right' | null>(null);
+  const sidebarWidthRef = useRef(sidebarWidth);
+  sidebarWidthRef.current = sidebarWidth;
+  const inspectorWidthRef = useRef(inspectorWidth);
+  inspectorWidthRef.current = inspectorWidth;
+  const prefsHydratedRef = useRef(false);
 
   // Core Git State
   const [repos, setRepos] = useState<RepoSummary[]>([]);
@@ -237,39 +252,69 @@ export function App() {
     }, 4500);
   }, []);
 
-  // Apply Theme, PullMode & Settings persistence
+  // Apply Theme, PullMode & Settings persistence (localStorage + disk /api/v1/ui/prefs)
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('gittd_theme', theme);
+    if (prefsHydratedRef.current) api.saveUiPrefs({ theme }).catch(() => {});
   }, [theme]);
 
   useEffect(() => {
     localStorage.setItem('gittd_pull_mode', pullMode);
+    if (prefsHydratedRef.current) api.saveUiPrefs({ pullMode }).catch(() => {});
   }, [pullMode]);
 
   useEffect(() => {
     localStorage.setItem('gittd_shortcut_prefs', JSON.stringify(shortcutPrefs));
+    if (prefsHydratedRef.current) api.saveUiPrefs({ shortcutPrefs }).catch(() => {});
   }, [shortcutPrefs]);
 
   useEffect(() => {
     localStorage.setItem('gittd_default_clone_dir', defaultCloneDir);
+    if (prefsHydratedRef.current) api.saveUiPrefs({ defaultCloneDir }).catch(() => {});
   }, [defaultCloneDir]);
 
   useEffect(() => {
     localStorage.setItem('gittd_auto_check_updates', String(autoCheckUpdates));
+    if (prefsHydratedRef.current) api.saveUiPrefs({ autoCheckUpdates }).catch(() => {});
   }, [autoCheckUpdates]);
+
+  useEffect(() => {
+    localStorage.setItem('gittd_show_sidebar', String(showSidebar));
+    if (prefsHydratedRef.current) api.saveUiPrefs({ showSidebar }).catch(() => {});
+  }, [showSidebar]);
+
+  useEffect(() => {
+    localStorage.setItem('gittd_show_inspector', String(showInspector));
+    if (prefsHydratedRef.current) api.saveUiPrefs({ showInspector }).catch(() => {});
+  }, [showInspector]);
 
   // Drag resize handlers
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!draggingRef.current) return;
       if (draggingRef.current === 'left') {
-        setSidebarWidth(Math.max(190, Math.min(420, e.clientX)));
+        const next = Math.max(190, Math.min(420, e.clientX));
+        sidebarWidthRef.current = next;
+        setSidebarWidth(next);
       } else {
-        setInspectorWidth(Math.max(290, Math.min(580, window.innerWidth - e.clientX)));
+        const next = Math.max(290, Math.min(580, window.innerWidth - e.clientX));
+        inspectorWidthRef.current = next;
+        setInspectorWidth(next);
       }
     };
     const onUp = () => {
+      if (draggingRef.current === 'left') {
+        localStorage.setItem('gittd_sidebar_width', String(sidebarWidthRef.current));
+        if (prefsHydratedRef.current) {
+          api.saveUiPrefs({ sidebarWidth: sidebarWidthRef.current }).catch(() => {});
+        }
+      } else if (draggingRef.current === 'right') {
+        localStorage.setItem('gittd_inspector_width', String(inspectorWidthRef.current));
+        if (prefsHydratedRef.current) {
+          api.saveUiPrefs({ inspectorWidth: inspectorWidthRef.current }).catch(() => {});
+        }
+      }
       draggingRef.current = null;
     };
     window.addEventListener('mousemove', onMove);
@@ -669,14 +714,78 @@ export function App() {
 
   const bootstrapDesktop = useCallback(async () => {
     setBooting(true);
+    prefsHydratedRef.current = false;
     try {
       const boot = await api.bootstrap();
       setMode(boot.mode);
       setHealth(boot.health);
       if (boot.mode !== 'desktop-required') {
+        let shouldAutoCheck = autoCheckUpdates;
+        const serverPrefs = await api.getUiPrefs().catch(() => null);
+        if (serverPrefs && typeof serverPrefs === 'object') {
+          if (serverPrefs.diffLayout === 'split' || serverPrefs.diffLayout === 'unified') {
+            localStorage.setItem('gittd_diff_layout', serverPrefs.diffLayout);
+          }
+          if (serverPrefs.inspectorFileView === 'tree' || serverPrefs.inspectorFileView === 'path') {
+            localStorage.setItem('gittd_inspector_file_view', serverPrefs.inspectorFileView);
+          }
+          if (typeof serverPrefs.theme === 'string' && THEMES.includes(serverPrefs.theme as ThemeName)) {
+            localStorage.setItem('gittd_theme', serverPrefs.theme);
+            setTheme(serverPrefs.theme as ThemeName);
+          }
+          if (
+            typeof serverPrefs.pullMode === 'string' &&
+            PULL_MODES.includes(serverPrefs.pullMode as PullMode)
+          ) {
+            localStorage.setItem('gittd_pull_mode', serverPrefs.pullMode);
+            setPullMode(serverPrefs.pullMode as PullMode);
+          }
+          if (serverPrefs.shortcutPrefs && typeof serverPrefs.shortcutPrefs === 'object') {
+            const merged = {
+              ...DEFAULT_SHORTCUT_PREFS,
+              ...(serverPrefs.shortcutPrefs as Partial<ShortcutPrefs>),
+            };
+            localStorage.setItem('gittd_shortcut_prefs', JSON.stringify(merged));
+            setShortcutPrefs(merged);
+          }
+          if (typeof serverPrefs.defaultCloneDir === 'string') {
+            localStorage.setItem('gittd_default_clone_dir', serverPrefs.defaultCloneDir);
+            setDefaultCloneDir(serverPrefs.defaultCloneDir);
+          }
+          if (typeof serverPrefs.autoCheckUpdates === 'boolean') {
+            localStorage.setItem('gittd_auto_check_updates', String(serverPrefs.autoCheckUpdates));
+            setAutoCheckUpdates(serverPrefs.autoCheckUpdates);
+            shouldAutoCheck = serverPrefs.autoCheckUpdates;
+          }
+          if (typeof serverPrefs.showSidebar === 'boolean') {
+            localStorage.setItem('gittd_show_sidebar', String(serverPrefs.showSidebar));
+            setShowSidebar(serverPrefs.showSidebar);
+          }
+          if (typeof serverPrefs.showInspector === 'boolean') {
+            localStorage.setItem('gittd_show_inspector', String(serverPrefs.showInspector));
+            setShowInspector(serverPrefs.showInspector);
+          }
+          if (
+            typeof serverPrefs.sidebarWidth === 'number' &&
+            serverPrefs.sidebarWidth >= 190 &&
+            serverPrefs.sidebarWidth <= 420
+          ) {
+            localStorage.setItem('gittd_sidebar_width', String(serverPrefs.sidebarWidth));
+            setSidebarWidth(serverPrefs.sidebarWidth);
+          }
+          if (
+            typeof serverPrefs.inspectorWidth === 'number' &&
+            serverPrefs.inspectorWidth >= 290 &&
+            serverPrefs.inspectorWidth <= 580
+          ) {
+            localStorage.setItem('gittd_inspector_width', String(serverPrefs.inspectorWidth));
+            setInspectorWidth(serverPrefs.inspectorWidth);
+          }
+        }
+
         await refreshGlobal();
         await loadAllReposAndActive();
-        if (autoCheckUpdates) {
+        if (shouldAutoCheck) {
           checkUpdates(true);
         }
       }
@@ -685,6 +794,12 @@ export function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!booting && mode !== 'desktop-required') {
+      prefsHydratedRef.current = true;
+    }
+  }, [booting, mode]);
 
   // Initial Bootstrap
   useEffect(() => {
@@ -1261,7 +1376,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.0');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.2');
 
   const commandList: CommandItem[] = useMemo(
     () => [

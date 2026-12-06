@@ -35,6 +35,8 @@ pub struct FileDiff {
     pub additions: usize,
     pub deletions: usize,
     pub hunks: Vec<DiffHunk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_note: Option<String>,
 }
 
 /// Parses raw `git diff` unified diff text into structured per-file diffs and hunks.
@@ -58,6 +60,11 @@ pub fn parse_diff_output(raw: &str) -> Vec<FileDiff> {
         let mut header_lines = vec![line.to_string()];
         let mut minus_line: Option<String> = None;
         let mut plus_line: Option<String> = None;
+        let mut is_renamed = false;
+        let mut is_new_file = false;
+        let mut is_deleted_file = false;
+        let mut old_mode: Option<String> = None;
+        let mut new_mode: Option<String> = None;
 
         i += 1;
 
@@ -66,9 +73,11 @@ pub fn parse_diff_output(raw: &str) -> Vec<FileDiff> {
             let hline = lines[i];
             if let Some(rest) = hline.strip_prefix("rename from ") {
                 old_path = Some(rest.to_string());
+                is_renamed = true;
                 header_lines.push(hline.to_string());
             } else if let Some(rest) = hline.strip_prefix("rename to ") {
                 path = rest.to_string();
+                is_renamed = true;
                 header_lines.push(hline.to_string());
             } else if let Some(rest) = hline.strip_prefix("copy from ") {
                 old_path = Some(rest.to_string());
@@ -94,11 +103,17 @@ pub fn parse_diff_output(raw: &str) -> Vec<FileDiff> {
                 plus_line = Some(hline.to_string());
             } else if hline.starts_with("Binary files ") || hline == "GIT binary patch" {
                 is_binary = true;
-            } else if hline.starts_with("new file mode ")
-                || hline.starts_with("deleted file mode ")
-                || hline.starts_with("old mode ")
-                || hline.starts_with("new mode ")
-            {
+            } else if hline.starts_with("new file mode ") {
+                is_new_file = true;
+                header_lines.push(hline.to_string());
+            } else if hline.starts_with("deleted file mode ") {
+                is_deleted_file = true;
+                header_lines.push(hline.to_string());
+            } else if let Some(rest) = hline.strip_prefix("old mode ") {
+                old_mode = Some(rest.trim().to_string());
+                header_lines.push(hline.to_string());
+            } else if let Some(rest) = hline.strip_prefix("new mode ") {
+                new_mode = Some(rest.trim().to_string());
                 header_lines.push(hline.to_string());
             }
             i += 1;
@@ -201,6 +216,25 @@ pub fn parse_diff_output(raw: &str) -> Vec<FileDiff> {
             i += 1;
         }
 
+        let summary_note = if hunks.is_empty() && !is_binary {
+            if is_renamed {
+                Some(format!(
+                    "Renamed from {} with no content changes",
+                    old_path.as_deref().unwrap_or(&path)
+                ))
+            } else if let (Some(om), Some(nm)) = (old_mode.as_deref(), new_mode.as_deref()) {
+                Some(format!("File mode changed ({om} -> {nm})"))
+            } else if is_new_file {
+                Some("Empty file added".to_string())
+            } else if is_deleted_file {
+                Some("Empty file deleted".to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         files.push(FileDiff {
             path,
             old_path,
@@ -208,6 +242,7 @@ pub fn parse_diff_output(raw: &str) -> Vec<FileDiff> {
             additions,
             deletions,
             hunks,
+            summary_note,
         });
     }
 
@@ -223,6 +258,7 @@ pub fn parse_single_file_diff(raw: &str, fallback_path: &str) -> FileDiff {
         additions: 0,
         deletions: 0,
         hunks: Vec::new(),
+        summary_note: None,
     })
 }
 
@@ -238,6 +274,7 @@ pub fn synthesize_untracked_diff(path: &str, bytes: &[u8]) -> FileDiff {
             additions: 0,
             deletions: 0,
             hunks: Vec::new(),
+            summary_note: None,
         };
     }
 
@@ -251,6 +288,7 @@ pub fn synthesize_untracked_diff(path: &str, bytes: &[u8]) -> FileDiff {
             additions: 0,
             deletions: 0,
             hunks: Vec::new(),
+            summary_note: Some("Empty file added".to_string()),
         };
     }
 
@@ -290,6 +328,7 @@ pub fn synthesize_untracked_diff(path: &str, bytes: &[u8]) -> FileDiff {
             patch,
             lines: diff_lines,
         }],
+        summary_note: None,
     }
 }
 

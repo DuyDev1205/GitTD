@@ -63,12 +63,26 @@ pub struct EmbeddedServerHandle {
     pub join_handle: tokio::task::JoinHandle<()>,
 }
 
-/// Starts an embedded loopback Git TD server on `127.0.0.1:0` (used by Tauri desktop shell).
+async fn bind_loopback_with_fallback(requested_port: u16) -> Result<TcpListener, std::io::Error> {
+    if requested_port != 0 {
+        return TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, requested_port))).await;
+    }
+    for candidate in 47831..=47839 {
+        if let Ok(listener) =
+            TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, candidate))).await
+        {
+            return Ok(listener);
+        }
+    }
+    TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await
+}
+
+/// Starts an embedded loopback Git TD server (preferring `127.0.0.1:47831..=47839` for stable origin persistence, falling back to `:0`).
 pub async fn spawn_embedded_server() -> Result<EmbeddedServerHandle, std::io::Error> {
     let token = generate_session_token();
     let state = AppState::new(ServerMode::Desktop, default_data_dir(), token.clone()).await;
     let router = build_router(state.clone());
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
+    let listener = bind_loopback_with_fallback(0).await?;
     let port = listener.local_addr()?.port();
 
     let join_handle = tokio::spawn(async move {
@@ -97,8 +111,7 @@ pub async fn run_server(cfg: ServerConfig) -> Result<(), Box<dyn std::error::Err
     }
 
     let router = build_router(state.clone());
-    let bind_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cfg.port));
-    let listener = TcpListener::bind(bind_addr).await?;
+    let listener = bind_loopback_with_fallback(cfg.port).await?;
     let actual_port = listener.local_addr()?.port();
 
     let base_url = format!("http://127.0.0.1:{actual_port}");

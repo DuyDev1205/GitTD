@@ -930,3 +930,120 @@ async fn repos_reorder_git_config_and_desktop_only_updater() {
     assert!(gittd_server::updater::pick_platform_asset_with_mode(&web_only_assets, "macos", false).0.is_none());
     assert!(gittd_server::updater::pick_platform_asset_with_mode(&web_only_assets, "linux", false).0.is_none());
 }
+
+#[tokio::test]
+async fn ui_prefs_get_merge_and_disk_persistence() {
+    let (app, token, tmp) = setup_test_app().await;
+
+    // 1. Initial GET returns {}
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/ui/prefs")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let initial = read_json(resp).await;
+    assert_eq!(initial, json!({}));
+
+    // 2. Partial POST #1: diffLayout = "split"
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/ui/prefs")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "diffLayout": "split" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let merged_1 = read_json(resp).await;
+    assert_eq!(merged_1["diffLayout"], "split");
+
+    // 3. Partial POST #2: shallow merges inspectorFileView = "tree" while preserving diffLayout
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/ui/prefs")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "inspectorFileView": "tree" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let merged_2 = read_json(resp).await;
+    assert_eq!(merged_2["diffLayout"], "split");
+    assert_eq!(merged_2["inspectorFileView"], "tree");
+
+    // 4. Reject non-object & > 64KB payloads
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/ui/prefs")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("[1,2,3]"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let oversized = json!({ "big": "a".repeat(66 * 1024) }).to_string();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/ui/prefs")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(oversized))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 5. Simulate restart by building a brand-new AppState from the same data_dir
+    let token2 = gittd_server::generate_session_token();
+    let state2 =
+        gittd_server::AppState::new(gittd_server::ServerMode::Desktop, tmp.path().join("data"), token2.clone())
+            .await;
+    let app2 = gittd_server::build_router(state2);
+    let resp = app2
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/ui/prefs")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token2}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let reloaded = read_json(resp).await;
+    assert_eq!(reloaded["diffLayout"], "split");
+    assert_eq!(reloaded["inspectorFileView"], "tree");
+}

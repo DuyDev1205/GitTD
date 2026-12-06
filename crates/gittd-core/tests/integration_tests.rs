@@ -1,8 +1,9 @@
 use gittd_core::{
     add_remote, browse_directory, checkout_branch, cherry_pick, clean_display_path, clone_repo,
     commit_changes, compare_revisions, compute_layout, create_branch, create_tag, delete_branch,
-    delete_tag, discard, ensure_within_repo, fetch, get_blame, get_commit_detail, get_diff,
-    get_file_conflicts, get_file_history, get_git_config, get_graph, get_reflog, get_refs,
+    delete_tag, discard, ensure_within_repo, fetch, get_blame, get_commit_detail,
+    get_commit_diffs, get_diff, get_file_conflicts, get_file_history, get_git_config, get_graph,
+    get_reflog, get_refs,
     get_status, git_version, init_repo, merge, open_repo, parse_conflicts, parse_diff_output,
     parse_porcelain_v2_z, pull, pull_then_push, pull_with_mode, push, rebase, redo,
     remove_remote, rename_branch, reset, resolve_conflict, restore_file_from_commit, revert,
@@ -1032,4 +1033,122 @@ async fn test_git_config_read_write_unset_and_security_blocking() {
             "expected InvalidInput for dangerous/invalid key `{dangerous}`, got: {res:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn test_merge_commit_diff_and_commit_diffs() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("merge-diff-repo");
+    setup_repo_with_user(&repo).await;
+
+    // Initial commit with nested file flask_apiapp/sub/mod.py and sibling file
+    std::fs::create_dir_all(repo.join("flask_apiapp/sub")).unwrap();
+    std::fs::write(
+        repo.join("flask_apiapp/sub/mod.py"),
+        "def run():\n    return 'v1'\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("README.md"), "# Base\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    commit_changes(&repo, "init base", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    // Side branch modifies flask_apiapp/sub/mod.py cleanly without conflict
+    create_branch(&repo, "feature/nested", None, true, None)
+        .await
+        .unwrap();
+    std::fs::write(
+        repo.join("flask_apiapp/sub/mod.py"),
+        "def run():\n    return 'v2'\n\ndef extra():\n    return 42\n",
+    )
+    .unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    commit_changes(&repo, "update nested mod.py", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    // Main branch modifies README.md only, then merges feature/nested --no-ff
+    checkout_branch(&repo, "main", None, None).await.unwrap();
+    std::fs::write(repo.join("README.md"), "# Base\nUpdated on main\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    commit_changes(&repo, "update readme on main", None, false, Some(false), None)
+        .await
+        .unwrap();
+
+    merge(&repo, Some("feature/nested"), true, false, false)
+        .await
+        .unwrap();
+    let merge_sha = open_repo(&repo).await.unwrap().head_sha.unwrap();
+
+    // 1. get_commit_detail must list flask_apiapp/sub/mod.py with exact +4 / -1
+    let detail = get_commit_detail(&repo, &merge_sha).await.unwrap();
+    assert_eq!(detail.commit.parents.len(), 2);
+    assert_eq!(detail.files.len(), 1);
+    assert_eq!(detail.files[0].path, "flask_apiapp/sub/mod.py");
+    assert_eq!(detail.files[0].additions, 4);
+    assert_eq!(detail.files[0].deletions, 1);
+
+    // 2. get_diff on the merge commit + nested path must return non-empty hunks
+    let file_diff = get_diff(&repo, Some("flask_apiapp/sub/mod.py"), false, Some(&merge_sha))
+        .await
+        .unwrap();
+    assert_eq!(file_diff.path, "flask_apiapp/sub/mod.py");
+    assert!(!file_diff.hunks.is_empty());
+    assert_eq!(file_diff.additions, 4);
+    assert_eq!(file_diff.deletions, 1);
+    assert_eq!(file_diff.summary_note, None);
+
+    // 3. get_commit_diffs on the merge commit must also return non-empty hunks
+    let all_diffs = get_commit_diffs(&repo, &merge_sha).await.unwrap();
+    assert_eq!(all_diffs.len(), 1);
+    assert_eq!(all_diffs[0].path, "flask_apiapp/sub/mod.py");
+    assert!(!all_diffs[0].hunks.is_empty());
+    assert_eq!(all_diffs[0].additions, 4);
+    assert_eq!(all_diffs[0].deletions, 1);
+}
+
+#[test]
+fn test_diff_summary_notes_for_rename_mode_and_empty_files() {
+    let raw = "\
+diff --git a/old_name.txt b/new_name.txt
+similarity index 100%
+rename from old_name.txt
+rename to new_name.txt
+diff --git a/script.sh b/script.sh
+old mode 100644
+new mode 100755
+diff --git a/empty_added.txt b/empty_added.txt
+new file mode 100644
+index 0000000..e69de29
+diff --git a/empty_deleted.txt b/empty_deleted.txt
+deleted file mode 100644
+index e69de29..0000000
+";
+    let parsed = parse_diff_output(raw);
+    assert_eq!(parsed.len(), 4);
+
+    assert_eq!(parsed[0].path, "new_name.txt");
+    assert_eq!(
+        parsed[0].summary_note.as_deref(),
+        Some("Renamed from old_name.txt with no content changes")
+    );
+
+    assert_eq!(parsed[1].path, "script.sh");
+    assert_eq!(
+        parsed[1].summary_note.as_deref(),
+        Some("File mode changed (100644 -> 100755)")
+    );
+
+    assert_eq!(parsed[2].path, "empty_added.txt");
+    assert_eq!(
+        parsed[2].summary_note.as_deref(),
+        Some("Empty file added")
+    );
+
+    assert_eq!(parsed[3].path, "empty_deleted.txt");
+    assert_eq!(
+        parsed[3].summary_note.as_deref(),
+        Some("Empty file deleted")
+    );
 }
