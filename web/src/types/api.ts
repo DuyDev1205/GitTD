@@ -373,6 +373,26 @@ export interface ImportLocalProviderResponse {
   source: string;
 }
 
+export interface BrowserOAuthStartResponse {
+  session_id: string;
+  status: 'pending' | 'authorized' | 'error' | 'cancelled' | string;
+  mode: 'pkce_callback' | 'gcm_browser' | string;
+  authorize_url?: string | null;
+  message?: string | null;
+  account?: ProviderAccount | null;
+  error?: string | null;
+}
+
+export interface BrowserOAuthStatusResponse {
+  session_id: string;
+  status: 'pending' | 'authorized' | 'error' | 'cancelled' | string;
+  mode: string;
+  message?: string | null;
+  authorize_url?: string | null;
+  account?: ProviderAccount | null;
+  error?: string | null;
+}
+
 export interface RemoteRepo {
   id: string;
   name: string;

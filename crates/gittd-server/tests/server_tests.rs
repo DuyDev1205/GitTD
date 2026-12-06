@@ -1146,3 +1146,110 @@ async fn open_url_guards_and_provider_host_status_detection() {
     assert!(hs["cli_available"]["gh"].is_boolean());
     assert!(hs["cli_available"]["glab"].is_boolean());
 }
+
+#[tokio::test]
+async fn oauth_callback_and_browser_login_session_guards() {
+    let tmp = TempDir::new().expect("create temp dir");
+    let token = generate_session_token();
+    let state = AppState::new(ServerMode::Desktop, tmp.path().join("data"), token.clone()).await;
+
+    // Seed a pending OAuth session to test status polling and cancellation
+    state.oauth_sessions.lock().await.insert(
+        "sess-123".to_string(),
+        gittd_server::state::OAuthSessionRecord {
+            session_id: "sess-123".to_string(),
+            kind: gittd_providers::ProviderKind::GitLab,
+            status: "pending".to_string(),
+            mode: "gcm_browser".to_string(),
+            message: "Waiting for browser...".to_string(),
+            authorize_url: None,
+            account: None,
+            error: None,
+            abort_handle: None,
+        },
+    );
+    let app = build_router(state);
+
+    // 1. /oauth/callback without Bearer header succeeds reaching handler, rejects invalid state with 400 HTML
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/oauth/callback?state=invalid-state&code=abc")
+                .header(header::HOST, "127.0.0.1:47831")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let html = String::from_utf8(
+        to_bytes(resp.into_body(), 64 * 1024).await.unwrap().to_vec(),
+    )
+    .unwrap();
+    assert!(html.contains("Invalid or Expired OAuth State"));
+
+    // 2. Nonexistent OAuth session status & cancel -> 404
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/providers/oauth/status/does-not-exist")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/oauth/cancel/does-not-exist")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // 3. Seeded session status -> pending, then cancel -> cancelled
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/providers/oauth/status/sess-123")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let st = read_json(resp).await;
+    assert_eq!(st["status"], "pending");
+    assert_eq!(st["mode"], "gcm_browser");
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/providers/oauth/cancel/sess-123")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cancelled = read_json(resp).await;
+    assert_eq!(cancelled["status"], "cancelled");
+}

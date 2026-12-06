@@ -9,6 +9,7 @@ pub mod updater;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
@@ -84,6 +85,7 @@ pub async fn spawn_embedded_server() -> Result<EmbeddedServerHandle, std::io::Er
     let router = build_router(state.clone());
     let listener = bind_loopback_with_fallback(0).await?;
     let port = listener.local_addr()?.port();
+    state.server_port.store(port, Ordering::Relaxed);
 
     let join_handle = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
@@ -113,6 +115,7 @@ pub async fn run_server(cfg: ServerConfig) -> Result<(), Box<dyn std::error::Err
     let router = build_router(state.clone());
     let listener = bind_loopback_with_fallback(cfg.port).await?;
     let actual_port = listener.local_addr()?.port();
+    state.server_port.store(actual_port, Ordering::Relaxed);
 
     let base_url = format!("http://127.0.0.1:{actual_port}");
     let auth_url = format!("{base_url}/?token={token}");

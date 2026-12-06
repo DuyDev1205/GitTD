@@ -177,6 +177,8 @@ export function App() {
   const [secretFindings, setSecretFindings] = useState<SecretFinding[]>([]);
   const [sshKeys, setSshKeys] = useState<SshKeyItem[]>([]);
   const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
+  const accountsRef = useRef<ProviderAccount[]>(accounts);
+  accountsRef.current = accounts;
   const [pullRequests, setPullRequests] = useState<PullRequest[]>([]);
 
   // Modals & Overlays
@@ -1245,8 +1247,20 @@ export function App() {
   );
   const handleOpenCommandPalette = useCallback(() => setShowCommandPalette(true), []);
   const handleOpenShortcuts = useCallback(() => setShowShortcuts(true), []);
-  const handleOpenIntegrationsAccounts = useCallback(() => setIntegrationsTab('accounts'), []);
-  const handleOpenIntegrationsPulls = useCallback(() => setIntegrationsTab('pulls'), []);
+  const handleOpenIntegrationsAccounts = useCallback(() => {
+    if (accountsRef.current.length === 0) {
+      setSettingsTab('connect');
+    } else {
+      setIntegrationsTab('repos');
+    }
+  }, []);
+  const handleOpenIntegrationsPulls = useCallback(() => {
+    if (accountsRef.current.length === 0) {
+      setSettingsTab('connect');
+    } else {
+      setIntegrationsTab('pulls');
+    }
+  }, []);
   const handleOpenSecurity = useCallback(() => setShowSecurity(true), []);
   const handleOpenReflog = useCallback(() => setShowReflog(true), []);
   const handleDeleteBranch = useCallback(
@@ -1420,7 +1434,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.3');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.4');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -1888,6 +1902,7 @@ export function App() {
       {integrationsTab && (
         <IntegrationsHub
           accounts={accounts}
+          activeRepo={activeRepo}
           localBranches={(refs?.local_branches ?? []).map((b) => b.name)}
           headBranch={status?.branch ?? null}
           sshKeys={sshKeys}
@@ -1895,6 +1910,7 @@ export function App() {
           onClose={() => setIntegrationsTab(null)}
           onAccountsChanged={refreshGlobal}
           onPullsChanged={setPullRequests}
+          onNotify={notify}
           onCloneRequest={(url, accountId, name) => {
             setIntegrationsTab(null);
             setRepoModalState({

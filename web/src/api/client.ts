@@ -3,6 +3,8 @@ import type {
   AuditLogResponse,
   AuthBootstrapResponse,
   BlameResponse,
+  BrowserOAuthStartResponse,
+  BrowserOAuthStatusResponse,
   BrowseResponse,
   CiCheck,
   CommitActionResponse,
@@ -755,6 +757,32 @@ class GitTdApiClient {
   async getProviderHostStatus(repo?: string): Promise<ProviderHostStatusResponse> {
     const qs = repo ? `?repo=${encodeURIComponent(repo)}` : '';
     return this.request<ProviderHostStatusResponse>(`/api/v1/providers/host-status${qs}`);
+  }
+
+  async startBrowserOAuth(req: {
+    kind: ProviderKind;
+    base_url?: string;
+    label?: string;
+    client_id?: string;
+    force_reauth?: boolean;
+  }): Promise<BrowserOAuthStartResponse> {
+    return this.request<BrowserOAuthStartResponse>('/api/v1/providers/oauth/browser-login', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  async pollBrowserOAuth(sessionId: string): Promise<BrowserOAuthStatusResponse> {
+    return this.request<BrowserOAuthStatusResponse>(
+      `/api/v1/providers/oauth/status/${encodeURIComponent(sessionId)}`,
+    );
+  }
+
+  async cancelBrowserOAuth(sessionId: string): Promise<void> {
+    await this.request(`/api/v1/providers/oauth/cancel/${encodeURIComponent(sessionId)}`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   }
 
   async startGithubDeviceFlow(client_id: string, base_url?: string): Promise<DeviceCodeStart> {

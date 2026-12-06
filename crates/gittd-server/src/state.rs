@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU16;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -12,7 +13,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::dto::CommitDetailDto;
+use crate::dto::{CommitDetailDto, ProviderAccountDto};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,6 +61,21 @@ pub struct PkcePending {
     pub code_verifier: String,
     pub redirect_uri: String,
     pub base_url: Option<String>,
+    pub session_id: Option<String>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OAuthSessionRecord {
+    pub session_id: String,
+    pub kind: ProviderKind,
+    pub status: String,
+    pub mode: String,
+    pub message: String,
+    pub authorize_url: Option<String>,
+    pub account: Option<ProviderAccountDto>,
+    pub error: Option<String>,
+    pub abort_handle: Option<tokio::task::AbortHandle>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -90,6 +106,8 @@ pub struct AppState {
     pub audit: AuditLog,
     pub accounts: Mutex<Vec<StoredAccount>>,
     pub pkce_states: Mutex<HashMap<String, PkcePending>>,
+    pub oauth_sessions: Mutex<HashMap<String, OAuthSessionRecord>>,
+    pub server_port: Arc<AtomicU16>,
     pub commit_detail_cache: Mutex<HashMap<(String, String), CommitDetailDto>>,
     pub ui_prefs: Mutex<serde_json::Map<String, serde_json::Value>>,
 }
@@ -120,6 +138,8 @@ impl AppState {
             audit,
             accounts: Mutex::new(accounts),
             pkce_states: Mutex::new(HashMap::new()),
+            oauth_sessions: Mutex::new(HashMap::new()),
+            server_port: Arc::new(AtomicU16::new(0)),
             commit_detail_cache: Mutex::new(HashMap::new()),
             ui_prefs: Mutex::new(ui_prefs),
         })

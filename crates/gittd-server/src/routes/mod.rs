@@ -112,16 +112,11 @@ pub fn validate_external_https_url(raw: &str) -> Result<String, ApiError> {
     Ok(trimmed.to_string())
 }
 
-async fn open_external_url_handler(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<OpenExternalUrlRequest>,
-) -> Result<Json<OpenExternalUrlResponse>, ApiError> {
-    let validated_url = validate_external_https_url(&req.url)?;
-
+pub(crate) fn spawn_external_browser(validated_url: &str) -> Result<(), ApiError> {
     #[cfg(windows)]
     {
         let mut cmd = std::process::Command::new("explorer.exe");
-        cmd.arg(&validated_url);
+        cmd.arg(validated_url);
         crate::hide_std_console_window(&mut cmd);
         cmd.spawn()
             .map_err(|e| ApiError::internal(format!("failed to open browser: {e}")))?;
@@ -129,17 +124,26 @@ async fn open_external_url_handler(
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .arg(&validated_url)
+            .arg(validated_url)
             .spawn()
             .map_err(|e| ApiError::internal(format!("failed to open browser: {e}")))?;
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
-            .arg(&validated_url)
+            .arg(validated_url)
             .spawn()
             .map_err(|e| ApiError::internal(format!("failed to open browser: {e}")))?;
     }
+    Ok(())
+}
+
+async fn open_external_url_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<OpenExternalUrlRequest>,
+) -> Result<Json<OpenExternalUrlResponse>, ApiError> {
+    let validated_url = validate_external_https_url(&req.url)?;
+    spawn_external_browser(&validated_url)?;
 
     state.record_audit(
         "system.open_url",
@@ -240,6 +244,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/providers/import-local",
             post(providers::import_local_provider_handler),
         )
+        .route(
+            "/providers/oauth/browser-login",
+            post(providers::oauth_browser_login_handler),
+        )
+        .route(
+            "/providers/oauth/status/:session_id",
+            get(providers::oauth_status_handler),
+        )
+        .route(
+            "/providers/oauth/cancel/:session_id",
+            post(providers::oauth_cancel_handler),
+        )
         .route("/providers/connect/pat", post(providers::connect_pat_handler))
         .route(
             "/providers/connect/github-device/start",
@@ -288,6 +304,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .nest("/api/v1", api)
+        .route("/oauth/callback", get(providers::oauth_callback_handler))
         .fallback(static_asset_handler)
         .layer(middleware::from_fn_with_state(
             state.clone(),

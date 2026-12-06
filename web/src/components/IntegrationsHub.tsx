@@ -3,32 +3,27 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  ExternalLink,
   GitPullRequest,
-  Key,
   Lock,
   Plus,
   Search,
-  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   CiCheck,
-  DeviceCodeStart,
   IssueItem,
-  PkceStart,
   ProviderAccount,
-  ProviderKind,
   PullRequest,
   RemoteRepo,
   SshKeyItem,
 } from '../types/api';
-import { ProviderGlyph } from './Logo';
+import { ProviderConnectCards } from './ProviderConnectCards';
 
 interface IntegrationsHubProps {
   accounts: ProviderAccount[];
+  activeRepo?: string | null;
   localBranches: string[];
   headBranch: string | null;
   sshKeys: SshKeyItem[];
@@ -37,10 +32,12 @@ interface IntegrationsHubProps {
   onAccountsChanged: () => Promise<void>;
   onPullsChanged: (pulls: PullRequest[]) => void;
   onCloneRequest: (url: string, accountId: string, name: string) => void;
+  onNotify?: (kind: 'success' | 'error' | 'info', message: string) => void;
 }
 
 export function IntegrationsHub({
   accounts,
+  activeRepo,
   localBranches,
   headBranch,
   sshKeys,
@@ -49,22 +46,10 @@ export function IntegrationsHub({
   onAccountsChanged,
   onPullsChanged,
   onCloneRequest,
+  onNotify,
 }: IntegrationsHubProps) {
   const [tab, setTab] = useState<'accounts' | 'repos' | 'pulls' | 'ci'>(initialTab);
   const [selectedAccountId, setSelectedAccountId] = useState<string>(accounts[0]?.id ?? '');
-
-  // Connect form
-  const [kind, setKind] = useState<ProviderKind>('github');
-  const [authMode, setAuthMode] = useState<'pat' | 'device' | 'pkce'>('pat');
-  const [label, setLabel] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
-  const [token, setToken] = useState('');
-  const [clientId, setClientId] = useState('');
-  const [deviceStart, setDeviceStart] = useState<DeviceCodeStart | null>(null);
-  const [pkceStart, setPkceStart] = useState<PkceStart | null>(null);
-  const [pkceCode, setPkceCode] = useState('');
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
 
   // Remote data
   const [repoSearch, setRepoSearch] = useState('');
@@ -81,9 +66,6 @@ export function IntegrationsHub({
   const [prBody, setPrBody] = useState('');
   const [prHead, setPrHead] = useState(headBranch || localBranches[0] || 'feat/svg-commit-graph');
   const [prBase, setPrBase] = useState('main');
-
-  // Upload SSH key
-  const [sshUploadMsg, setSshUploadMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedAccountId && accounts[0]) {
@@ -119,91 +101,6 @@ export function IntegrationsHub({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedAccountId, tab]);
-
-  const handleConnectPat = async () => {
-    setAuthError(null);
-    setAuthBusy(true);
-    try {
-      const acc = await api.connectPat({
-        kind,
-        token,
-        label: label.trim() || undefined,
-        base_url: baseUrl.trim() || undefined,
-      });
-      setToken('');
-      setLabel('');
-      await onAccountsChanged();
-      setSelectedAccountId(acc.id);
-      setTab('repos');
-    } catch (e) {
-      setAuthError(e instanceof Error ? e.message : 'Connection failed');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleStartDevice = async () => {
-    setAuthError(null);
-    setAuthBusy(true);
-    try {
-      const res = await api.startGithubDeviceFlow(clientId.trim() || 'Iv1.gittd_demo', baseUrl.trim() || undefined);
-      setDeviceStart(res);
-    } catch (e) {
-      setAuthError(e instanceof Error ? e.message : 'Device flow failed');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handlePollDevice = async () => {
-    if (!deviceStart) return;
-    setAuthBusy(true);
-    try {
-      const res = await api.pollGithubDeviceFlow(
-        clientId.trim() || 'Iv1.gittd_demo',
-        deviceStart.device_code,
-        baseUrl.trim() || undefined,
-        label.trim() || undefined,
-      );
-      if (res.status === 'authorized') {
-        setDeviceStart(null);
-        await onAccountsChanged();
-      } else {
-        setAuthError(`OAuth status: ${res.status}`);
-      }
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleStartPkce = async () => {
-    setAuthError(null);
-    const redirect = `${window.location.origin}/oauth/callback`;
-    const res = await api.startGitlabPkce(clientId.trim() || 'gittd-gitlab-client', redirect, baseUrl.trim() || undefined);
-    setPkceStart(res);
-  };
-
-  const handleExchangePkce = async () => {
-    if (!pkceStart || !pkceCode.trim()) return;
-    setAuthBusy(true);
-    try {
-      await api.exchangeGitlabPkce({
-        client_id: clientId.trim() || 'gittd-gitlab-client',
-        code: pkceCode.trim(),
-        state: pkceStart.state,
-        redirect_uri: pkceStart.redirect_uri || `${window.location.origin}/oauth/callback`,
-        base_url: baseUrl.trim() || undefined,
-        label: label.trim() || undefined,
-      });
-      setPkceStart(null);
-      setPkceCode('');
-      await onAccountsChanged();
-    } catch (e) {
-      setAuthError(e instanceof Error ? e.message : 'PKCE exchange failed');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
@@ -258,270 +155,18 @@ export function IntegrationsHub({
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 bg-canvas">
           {tab === 'accounts' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Connected Accounts */}
-              <div className="rounded-xl bg-panel border border-subtle p-4 space-y-3">
-                <div className="text-xs font-bold uppercase tracking-wider text-secondary">
-                  Connected Git Providers
-                </div>
-                {accounts.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-muted border border-dashed border-subtle rounded-lg">
-                    No accounts connected yet. Connect GitHub, GitLab, or Bitbucket on the right.
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {accounts.map((acc) => (
-                      <div
-                        key={acc.id}
-                        className="p-3 rounded-lg bg-card border border-subtle flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-8 h-8 rounded-lg bg-panel border border-subtle flex items-center justify-center shrink-0">
-                            <ProviderGlyph kind={acc.kind} className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-primary truncate">{acc.label}</div>
-                            <div className="text-[11px] text-muted font-mono truncate">
-                              @{acc.username} • {acc.host} • {acc.auth_method.toUpperCase()}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {sshKeys[0] && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await api.uploadSshKey(acc.id, sshKeys[0].name, sshKeys[0].public_key);
-                                setSshUploadMsg(`Uploaded ${sshKeys[0].name} to ${acc.host}`);
-                              }}
-                              title="Upload Ed25519 SSH key to provider"
-                              className="px-2 py-1 rounded bg-panel border border-subtle hover:border-cyan-500/50 text-[11px] text-cyan-300 flex items-center gap-1 cursor-pointer"
-                            >
-                              <Key className="w-3 h-3" />
-                              Push SSH
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.disconnectAccount(acc.id);
-                              await onAccountsChanged();
-                            }}
-                            className="p-1.5 rounded hover:bg-rose-500/15 text-muted hover:text-rose-400 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {sshUploadMsg && (
-                  <div className="p-2 rounded bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-300">
-                    {sshUploadMsg}
-                  </div>
-                )}
-              </div>
-
-              {/* Add New Account */}
-              <div className="rounded-xl bg-panel border border-subtle p-4 space-y-3">
-                <div className="text-xs font-bold uppercase tracking-wider text-secondary">
-                  Connect New Account
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(['github', 'gitlab', 'bitbucket'] as const).map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => {
-                        setKind(p);
-                        setAuthMode('pat');
-                      }}
-                      className={`py-2 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 capitalize cursor-pointer ${
-                        kind === p
-                          ? 'bg-card border-cyan-500 text-primary'
-                          : 'bg-input border-subtle text-secondary hover:text-primary'
-                      }`}
-                    >
-                      <ProviderGlyph kind={p} className="w-3.5 h-3.5" />
-                      {p}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex gap-1.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setAuthMode('pat')}
-                    className={`px-2.5 py-1 rounded border cursor-pointer ${
-                      authMode === 'pat'
-                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                        : 'bg-card border-subtle text-secondary'
-                    }`}
-                  >
-                    Personal Access Token
-                  </button>
-                  {kind === 'github' && (
-                    <button
-                      type="button"
-                      onClick={() => setAuthMode('device')}
-                      className={`px-2.5 py-1 rounded border cursor-pointer ${
-                        authMode === 'device'
-                          ? 'bg-cyan-500/15 border-cyan-500/50 text-cyan-300'
-                          : 'bg-card border-subtle text-secondary'
-                      }`}
-                    >
-                      OAuth Device Flow
-                    </button>
-                  )}
-                  {kind === 'gitlab' && (
-                    <button
-                      type="button"
-                      onClick={() => setAuthMode('pkce')}
-                      className={`px-2.5 py-1 rounded border cursor-pointer ${
-                        authMode === 'pkce'
-                          ? 'bg-violet-500/15 border-violet-500/50 text-violet-300'
-                          : 'bg-card border-subtle text-secondary'
-                      }`}
-                    >
-                      OAuth PKCE S256
-                    </button>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  <input
-                    type="text"
-                    value={label}
-                    onChange={(e) => setLabel(e.target.value)}
-                    placeholder="Account label (e.g. Work GitHub Enterprise)"
-                    className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs text-primary"
-                  />
-                  <input
-                    type="text"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder={
-                      kind === 'github'
-                        ? 'Custom API Base URL (optional, for GH Enterprise)'
-                        : kind === 'gitlab'
-                          ? 'Self-hosted GitLab URL (optional, default https://gitlab.com)'
-                          : 'Bitbucket API Base URL (optional)'
-                    }
-                    className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs text-primary font-mono"
-                  />
-
-                  {authMode === 'pat' && (
-                    <>
-                      <input
-                        type="password"
-                        value={token}
-                        onChange={(e) => setToken(e.target.value)}
-                        placeholder={`Paste ${kind} Personal Access Token (stored encrypted in Vault)`}
-                        className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs text-primary font-mono"
-                      />
-                      <button
-                        type="button"
-                        disabled={authBusy || !token.trim()}
-                        onClick={handleConnectPat}
-                        className="w-full py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-bold text-xs cursor-pointer"
-                      >
-                        {authBusy ? 'Verifying Token...' : 'Verify & Connect Account'}
-                      </button>
-                    </>
-                  )}
-
-                  {authMode === 'device' && (
-                    <div className="space-y-2 p-3 rounded-lg bg-card border border-subtle">
-                      <input
-                        type="text"
-                        value={clientId}
-                        onChange={(e) => setClientId(e.target.value)}
-                        placeholder="GitHub OAuth App Client ID"
-                        className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
-                      />
-                      {!deviceStart ? (
-                        <button
-                          type="button"
-                          onClick={handleStartDevice}
-                          className="w-full py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer"
-                        >
-                          Start GitHub Device Flow
-                        </button>
-                      ) : (
-                        <div className="space-y-2 text-xs">
-                          <div className="p-2 rounded bg-input border border-cyan-500/40 text-center">
-                            <div className="text-muted text-[11px]">Enter code at {deviceStart.verification_uri}</div>
-                            <div className="text-lg font-mono font-bold text-cyan-300 tracking-widest mt-1">
-                              {deviceStart.user_code}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={handlePollDevice}
-                            className="w-full py-1.5 rounded bg-emerald-500 text-slate-950 font-bold cursor-pointer"
-                          >
-                            Complete Device Authorization
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {authMode === 'pkce' && (
-                    <div className="space-y-2 p-3 rounded-lg bg-card border border-subtle">
-                      <input
-                        type="text"
-                        value={clientId}
-                        onChange={(e) => setClientId(e.target.value)}
-                        placeholder="GitLab OAuth Application ID"
-                        className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
-                      />
-                      {!pkceStart ? (
-                        <button
-                          type="button"
-                          onClick={handleStartPkce}
-                          className="w-full py-2 rounded-md bg-violet-500 hover:bg-violet-400 text-white font-bold text-xs cursor-pointer"
-                        >
-                          Generate PKCE S256 Authorize Link
-                        </button>
-                      ) : (
-                        <div className="space-y-2 text-xs">
-                          <a
-                            href={pkceStart.authorize_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
-                          >
-                            Open GitLab Authorize URL <ExternalLink className="w-3 h-3" />
-                          </a>
-                          <input
-                            type="text"
-                            value={pkceCode}
-                            onChange={(e) => setPkceCode(e.target.value)}
-                            placeholder="Paste returned authorization code"
-                            className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle text-xs font-mono text-primary"
-                          />
-                          <button
-                            type="button"
-                            onClick={handleExchangePkce}
-                            className="w-full py-1.5 rounded bg-emerald-500 text-slate-950 font-bold cursor-pointer"
-                          >
-                            Exchange Code for Token
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {authError && (
-                    <div className="p-2 rounded bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300">
-                      {authError}
-                    </div>
-                  )}
-                </div>
-              </div>
+            <div data-testid="integrations-accounts-panel" className="max-w-3xl mx-auto">
+              <ProviderConnectCards
+                accounts={accounts}
+                activeRepo={activeRepo}
+                sshKeys={sshKeys}
+                onAccountsChanged={onAccountsChanged}
+                onBrowseRepos={(accId) => {
+                  setSelectedAccountId(accId);
+                  setTab('repos');
+                }}
+                onNotify={onNotify}
+              />
             </div>
           )}
 

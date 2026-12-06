@@ -389,7 +389,7 @@ impl From<ConflictFile> for ConflictFileResponseDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ProviderAccountDto {
     pub id: String,
     pub kind: ProviderKind,
