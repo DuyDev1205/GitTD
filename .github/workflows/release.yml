@@ -8,8 +8,6 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -43,33 +41,6 @@ jobs:
         with:
           name: release-web-zip
           path: dist/releases/gittd-web-*.zip
-
-  deploy-pages:
-    name: Deploy GitHub Pages
-    needs: build-web
-    if: startsWith(github.ref, 'refs/tags/v')
-    continue-on-error: true
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
-      - name: Prepare Pages SPA Fallback & .nojekyll
-        run: |
-          cp web/dist/index.html web/dist/404.html
-          touch web/dist/.nojekyll
-      - uses: actions/configure-pages@v5
-        with:
-          enablement: true
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: web/dist
-      - id: deployment
-        uses: actions/deploy-pages@v4
 
   build-windows:
     name: Build Windows (Portable EXE + Tauri NSIS)
