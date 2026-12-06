@@ -11,7 +11,7 @@ use url::Url;
 use crate::error::ApiError;
 use crate::state::AppState;
 
-const CSP_VALUE: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://api.github.com https://github.com https://gitlab.com https://api.bitbucket.org; object-src 'none'; frame-ancestors 'none'";
+const CSP_VALUE: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ipc: http://ipc.localhost https://api.github.com https://github.com https://gitlab.com https://api.bitbucket.org; object-src 'none'; frame-ancestors 'none'";
 
 pub async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
     let mut resp = next.run(req).await;

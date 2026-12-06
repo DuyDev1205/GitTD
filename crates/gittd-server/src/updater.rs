@@ -84,6 +84,10 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
+pub fn windows_nsis_update_args() -> &'static [&'static str] {
+    &["/P", "/UPDATE", "/R"]
+}
+
 pub fn validate_release_asset_url(raw_url: &str) -> Result<(), ApiError> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
@@ -407,6 +411,7 @@ pub async fn update_apply_handler(
             .map_err(|e| ApiError::internal(format!("failed to write installer update: {e}")))?;
 
         std::process::Command::new(&dest_path)
+            .args(windows_nsis_update_args())
             .spawn()
             .map_err(|e| ApiError::internal(format!("failed to launch Git TD installer: {e}")))?;
 
@@ -645,5 +650,10 @@ mod tests {
         assert!(is_tauri_exe_name(Path::new("gittd-desktop.exe")));
         assert!(!is_tauri_exe_name(Path::new("Git-TD-v0.4.2-windows-x64.exe")));
         assert!(!is_tauri_exe_name(Path::new("gittd-server.exe")));
+    }
+
+    #[test]
+    fn windows_nsis_update_args_uses_passive_update_relaunch() {
+        assert_eq!(windows_nsis_update_args(), ["/P", "/UPDATE", "/R"]);
     }
 }

@@ -51,27 +51,37 @@ jobs:
       - name: Build Standalone Portable EXE
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.5.0" }
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.5.1" }
           cargo build --release -p gittd-server
           New-Item -ItemType Directory -Force -Path dist/releases | Out-Null
           Copy-Item -Force target/release/gittd-server.exe "dist/releases/Git-TD-$version-windows-x64.exe"
       - name: Build Tauri v2 NSIS Installer
         uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: .
           args: --bundles nsis --config '{"build":{"beforeBuildCommand":""}}'
-      - name: Collect NSIS Installer
+      - name: Collect NSIS Installer & Updater Signature
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.5.0" }
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.5.1" }
           $nsis = Get-ChildItem -Path @("src-tauri/target", "target") -Recurse -Filter "*.exe" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match 'bundle[\\/]nsis[\\/]' } |
             Select-Object -First 1
-          if ($nsis) {
-            Copy-Item -Force $nsis.FullName "dist/releases/Git-TD-$version-windows-x64-setup.exe"
-            Write-Host "Collected NSIS installer: $($nsis.FullName)"
+          if (-not $nsis) {
+            throw "NSIS installer not found under src-tauri/target or target"
+          }
+          $dstExe = "dist/releases/Git-TD-$version-windows-x64-setup.exe"
+          Copy-Item -Force $nsis.FullName $dstExe
+          Write-Host "Collected NSIS installer: $($nsis.FullName)"
+          $sig = "$($nsis.FullName).sig"
+          if (Test-Path $sig) {
+            Copy-Item -Force $sig "$dstExe.sig"
+            Write-Host "Collected Windows updater signature: $sig"
           } else {
-            Write-Warning "NSIS installer not found under src-tauri/target or target"
+            Write-Warning "Windows updater signature not found at $sig"
           }
       - name: Sign Windows Binaries (Azure Trusted Signing)
         if: ${{ env.AZURE_CLIENT_ID != '' }}
@@ -118,7 +128,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: dist/releases/*.exe
+          path: |
+            dist/releases/*.exe
+            dist/releases/*.sig
 
   build-macos:
     name: Build macOS Universal (.dmg)
@@ -139,16 +151,21 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Build Tauri v2 Universal DMG (Unsigned)
+      - name: Build Tauri v2 Universal DMG & Updater App (Unsigned)
         if: ${{ env.HAS_APPLE_SIGNING != 'true' }}
         uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: .
-          args: --target universal-apple-darwin --bundles dmg --config '{"build":{"beforeBuildCommand":""}}'
-      - name: Build Tauri v2 Universal DMG (Signed & Notarized)
+          args: --target universal-apple-darwin --bundles dmg,app --config '{"build":{"beforeBuildCommand":""}}'
+      - name: Build Tauri v2 Universal DMG & Updater App (Signed & Notarized)
         if: ${{ env.HAS_APPLE_SIGNING == 'true' }}
         uses: tauri-apps/tauri-action@v0
         env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -157,10 +174,10 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: .
-          args: --target universal-apple-darwin --bundles dmg --config '{"build":{"beforeBuildCommand":""}}'
-      - name: Collect Universal DMG
+          args: --target universal-apple-darwin --bundles dmg,app --config '{"build":{"beforeBuildCommand":""}}'
+      - name: Collect Universal DMG & Updater Tarball
         run: |
-          VERSION="${GITHUB_REF_NAME:-v0.5.0}"
+          VERSION="${GITHUB_REF_NAME:-v0.5.1}"
           mkdir -p dist/releases
           DMG_FILE="$(find src-tauri/target target -path '*/bundle/dmg/*.dmg' 2>/dev/null | head -n 1 || true)"
           if [[ -z "$DMG_FILE" || ! -f "$DMG_FILE" ]]; then
@@ -169,10 +186,25 @@ jobs:
           fi
           echo "Collected Universal DMG: $DMG_FILE"
           cp -f "$DMG_FILE" "dist/releases/Git-TD-${VERSION}-macos-universal.dmg"
+
+          APP_TAR="$(find src-tauri/target target -path '*/bundle/macos/*.app.tar.gz' 2>/dev/null | head -n 1 || true)"
+          if [[ -z "$APP_TAR" || ! -f "$APP_TAR" ]]; then
+            echo "ERROR: macOS updater tarball (.app.tar.gz) not found under src-tauri/target or target" >&2
+            exit 1
+          fi
+          echo "Collected macOS updater tarball: $APP_TAR"
+          cp -f "$APP_TAR" "dist/releases/Git-TD-${VERSION}-macos-universal.app.tar.gz"
+          if [[ -f "${APP_TAR}.sig" ]]; then
+            cp -f "${APP_TAR}.sig" "dist/releases/Git-TD-${VERSION}-macos-universal.app.tar.gz.sig"
+            echo "Collected macOS updater signature: ${APP_TAR}.sig"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
-          path: dist/releases/*.dmg
+          path: |
+            dist/releases/*.dmg
+            dist/releases/*.tar.gz
+            dist/releases/*.sig
 
   publish-release:
     name: Publish GitHub Release
@@ -187,19 +219,58 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Prepare Release Assets & SHA256SUMS
+      - name: Prepare Release Assets, latest.json & SHA256SUMS
         run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          REPO="${GITHUB_REPOSITORY}"
+          WIN="Git-TD-${TAG}-windows-x64-setup.exe"
+          MAC="Git-TD-${TAG}-macos-universal.app.tar.gz"
           mkdir -p release-assets
-          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' \) -exec cp -f {} release-assets/ \;
-          (cd release-assets && sha256sum * > SHA256SUMS.txt)
-          cat release-assets/SHA256SUMS.txt
-          ls -lh release-assets
+          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.tar.gz' -o -name '*.sig' \) -exec cp -f {} release-assets/ \;
+          cd release-assets
+          if [[ ! -f "${WIN}.sig" ]]; then
+            echo "ERROR: Missing Windows updater signature ${WIN}.sig" >&2
+            exit 1
+          fi
+          if [[ ! -f "${MAC}.sig" ]]; then
+            echo "ERROR: Missing macOS updater signature ${MAC}.sig" >&2
+            exit 1
+          fi
+          python3 - "$VER" "$TAG" "$REPO" "$WIN" "$MAC" <<'PY'
+          import datetime, json, pathlib, sys
+          ver, tag, repo, win, mac = sys.argv[1:6]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          ws = pathlib.Path(f"{win}.sig").read_text(encoding="utf-8").strip()
+          ms = pathlib.Path(f"{mac}.sig").read_text(encoding="utf-8").strip()
+          win_entry = {"signature": ws, "url": f"{base}/{win}"}
+          mac_entry = {"signature": ms, "url": f"{base}/{mac}"}
+          manifest = {
+              "version": ver,
+              "notes": f"Git TD {tag}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  "windows-x86_64": win_entry,
+                  "windows-x86_64-nsis": win_entry,
+                  "darwin-aarch64": mac_entry,
+                  "darwin-x86_64": mac_entry,
+                  "darwin-aarch64-app": mac_entry,
+                  "darwin-x86_64-app": mac_entry,
+              },
+          }
+          pathlib.Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+          sha256sum *.exe *.dmg *.tar.gz > SHA256SUMS.txt
+          cat latest.json
+          cat SHA256SUMS.txt
+          ls -lh
       - name: Generate GitHub Build Provenance Attestation
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
             release-assets/*.exe
             release-assets/*.dmg
+            release-assets/*.tar.gz
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true

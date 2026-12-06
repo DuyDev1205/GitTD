@@ -11,6 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { api, ApiError } from './api/client';
+import {
+  checkNativeTauriUpdate,
+  hasTauriUpdater,
+  type TauriUpdateProgress,
+} from './api/tauriUpdater';
 import { CommitGraph } from './components/CommitGraph';
 import { ConflictResolver } from './components/ConflictResolver';
 import { DiffViewer } from './components/DiffViewer';
@@ -165,6 +170,7 @@ export function App() {
   const [showUpdates, setShowUpdates] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<TauriUpdateProgress | null>(null);
   const [compareTarget, setCompareTarget] = useState<{ base: string; head: string } | null>(null);
   const [fileHistoryPath, setFileHistoryPath] = useState<string | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -615,8 +621,43 @@ export function App() {
   const checkUpdates = useCallback(async (quiet = false) => {
     setCheckingUpdates(true);
     try {
-      const info = await api.checkForUpdates();
-      setUpdateInfo(info);
+      const backendPromise = api.checkForUpdates().catch(() => null);
+      const nativePromise = hasTauriUpdater()
+        ? checkNativeTauriUpdate().catch(() => null)
+        : Promise.resolve(null);
+
+      const [backendInfo, nativeHandle] = await Promise.all([backendPromise, nativePromise]);
+
+      if (backendInfo) {
+        if (nativeHandle && !backendInfo.update_available) {
+          setUpdateInfo({
+            ...backendInfo,
+            latest_version: nativeHandle.version,
+            update_available: true,
+            release_notes: nativeHandle.body || backendInfo.release_notes,
+            can_self_update: true,
+          });
+        } else if (nativeHandle) {
+          setUpdateInfo({ ...backendInfo, can_self_update: true });
+        } else {
+          setUpdateInfo(backendInfo);
+        }
+      } else if (nativeHandle) {
+        setUpdateInfo({
+          current_version:
+            nativeHandle.currentVersion ??
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.1'),
+          latest_version: nativeHandle.version,
+          update_available: true,
+          release_name: `v${nativeHandle.version}`,
+          release_notes: nativeHandle.body,
+          release_url: 'https://github.com/DuyDev1205/GitTD/releases/latest',
+          published_at: nativeHandle.date,
+          can_self_update: true,
+        });
+      } else if (!quiet) {
+        notify('error', 'Update check failed');
+      }
     } catch (e) {
       if (!quiet) {
         notify('error', e instanceof Error ? e.message : 'Update check failed');
@@ -1611,12 +1652,24 @@ export function App() {
                 : `Git TD v${appVersion} — Click to check for updates`
             }
             className={`h-5 px-2 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition cursor-pointer ${
-              updateInfo?.update_available
+              updateProgress || updateInfo?.update_available
                 ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300 hover:bg-emerald-500/30'
                 : 'bg-indigo-500/15 border-indigo-400/35 text-indigo-300 hover:bg-indigo-500/25'
             }`}
           >
-            {updateInfo?.update_available ? (
+            {updateProgress ? (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <Download className="w-3 h-3 shrink-0" />
+                <span>
+                  {updateProgress.phase === 'relaunching'
+                    ? 'Restarting...'
+                    : updateProgress.phase === 'installing'
+                      ? 'Installing...'
+                      : `Updating ${updateProgress.percent}%`}
+                </span>
+              </>
+            ) : updateInfo?.update_available ? (
               <>
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                 <ArrowDown className="w-3 h-3 shrink-0" />
@@ -1732,6 +1785,8 @@ export function App() {
         <UpdateModal
           info={updateInfo}
           checking={checkingUpdates}
+          progress={updateProgress}
+          onProgressChange={setUpdateProgress}
           onCheckNow={() => checkUpdates(false)}
           onClose={() => setShowUpdates(false)}
         />

@@ -62,4 +62,8 @@ if ($ActualHash -ne $ExpectedHash) {
 
 Write-Host "==> Verified SHA-256: $ActualHash"
 Write-Host "==> Launching $($SetupAsset.name)..."
-Start-Process -FilePath $InstallerPath
+if ($SetupAsset.name -like '*-setup.exe') {
+    Start-Process -FilePath $InstallerPath -ArgumentList '/P', '/UPDATE', '/R'
+} else {
+    Start-Process -FilePath $InstallerPath
+}

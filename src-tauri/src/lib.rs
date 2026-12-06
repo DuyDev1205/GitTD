@@ -48,9 +48,14 @@ pub fn run() {
     );
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
         .manage(DesktopState { api_base, token })
         .invoke_handler(tauri::generate_handler![gittd_desktop_info])
         .setup(move |app| {
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+
             let mut builder = WebviewWindowBuilder::new(
                 app,
                 "main",
