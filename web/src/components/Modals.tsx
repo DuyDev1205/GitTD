@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
+  Check,
   ChevronRight,
   Command,
+  Copy,
   Download,
   ExternalLink,
   Folder,
@@ -182,6 +184,9 @@ export function RepoManagerModal({
   const [selectedRemoteRepo, setSelectedRemoteRepo] = useState<RemoteRepo | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [reconnectMessage, setReconnectMessage] = useState<string | null>(null);
+  const [reconnectSessionId, setReconnectSessionId] = useState<string | null>(null);
+  const [reconnectAuthorizeUrl, setReconnectAuthorizeUrl] = useState<string | null>(null);
+  const [copiedReconnectLink, setCopiedReconnectLink] = useState(false);
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectSessionRef = useRef<string | null>(null);
   const pendingReconnectedAccountIdRef = useRef<string | null>(null);
@@ -293,6 +298,17 @@ export function RepoManagerModal({
     reconnectSessionRef.current = null;
     setReconnecting(false);
     setReconnectMessage(null);
+    setReconnectSessionId(null);
+    setReconnectAuthorizeUrl(null);
+    setCopiedReconnectLink(false);
+  };
+
+  const handleCancelReconnect = async () => {
+    const sid = reconnectSessionId || reconnectSessionRef.current;
+    stopReconnectPolling();
+    if (sid) {
+      await api.cancelBrowserOAuth(sid).catch(() => {});
+    }
   };
 
   const handleReconnectAccount = async (acc: ProviderAccount) => {
@@ -325,6 +341,8 @@ export function RepoManagerModal({
       }
 
       reconnectSessionRef.current = start.session_id;
+      setReconnectSessionId(start.session_id);
+      setReconnectAuthorizeUrl(start.authorize_url ?? null);
       setReconnectMessage(
         start.message || `Waiting for ${formatAccountDisplay(acc).providerName} browser sign-in...`,
       );
@@ -335,6 +353,7 @@ export function RepoManagerModal({
           const st = await api.pollBrowserOAuth(reconnectSessionRef.current);
           if (st.status === 'pending') {
             if (st.message) setReconnectMessage(st.message);
+            if (st.authorize_url) setReconnectAuthorizeUrl(st.authorize_url);
             return;
           }
           if (st.status === 'authorized') {
@@ -910,9 +929,52 @@ export function RepoManagerModal({
                           Page →
                         </button>
                       </div>
-                      {reconnectMessage && (
-                        <div className="text-[11px] text-emerald-300 font-medium pt-0.5">
-                          {reconnectMessage}
+                      {reconnecting && (
+                        <div className="pt-1 flex items-center justify-between flex-wrap gap-2 border-t border-amber-500/25">
+                          <span className="text-[11px] text-emerald-300 font-medium truncate max-w-[320px]">
+                            {reconnectMessage || 'Waiting for browser sign-in...'}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {reconnectAuthorizeUrl && (
+                              <>
+                                <button
+                                  type="button"
+                                  data-testid="clone-reconnect-open-link-btn"
+                                  onClick={() => void api.openExternalUrl(reconnectAuthorizeUrl)}
+                                  className="px-2 py-1 rounded bg-card border border-subtle hover:border-strong text-[11px] text-cyan-300 flex items-center gap-1 cursor-pointer"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  Open Link
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="clone-reconnect-copy-link-btn"
+                                  onClick={() => {
+                                    void navigator.clipboard?.writeText(reconnectAuthorizeUrl);
+                                    setCopiedReconnectLink(true);
+                                    window.setTimeout(() => setCopiedReconnectLink(false), 1500);
+                                  }}
+                                  className="px-2 py-1 rounded bg-card border border-subtle hover:border-strong text-[11px] text-secondary hover:text-primary flex items-center gap-1 cursor-pointer"
+                                >
+                                  {copiedReconnectLink ? (
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                  {copiedReconnectLink ? 'Copied' : 'Copy Link'}
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              data-testid="clone-reconnect-cancel-btn"
+                              onClick={() => void handleCancelReconnect()}
+                              className="px-2 py-1 rounded bg-rose-500/15 border border-rose-400/40 hover:bg-rose-500/25 text-[11px] font-semibold text-rose-200 flex items-center gap-1 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                              Cancel
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

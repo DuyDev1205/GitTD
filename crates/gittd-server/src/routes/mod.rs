@@ -112,14 +112,51 @@ pub fn validate_external_https_url(raw: &str) -> Result<String, ApiError> {
     Ok(trimmed.to_string())
 }
 
+#[cfg(windows)]
+fn win_shell_execute_open(url: &str) -> Result<(), ApiError> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> *mut core::ffi::c_void;
+    }
+
+    const SW_SHOWNORMAL: i32 = 1;
+    let op_wide: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let url_wide: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
+
+    let hinst = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            op_wide.as_ptr(),
+            url_wide.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = hinst as isize;
+    if code <= 32 {
+        return Err(ApiError::internal(format!(
+            "failed to open browser via ShellExecuteW (code {code})"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn spawn_external_browser(validated_url: &str) -> Result<(), ApiError> {
     #[cfg(windows)]
     {
-        let mut cmd = std::process::Command::new("explorer.exe");
-        cmd.arg(validated_url);
-        crate::hide_std_console_window(&mut cmd);
-        cmd.spawn()
-            .map_err(|e| ApiError::internal(format!("failed to open browser: {e}")))?;
+        win_shell_execute_open(validated_url)?;
     }
     #[cfg(target_os = "macos")]
     {
@@ -324,6 +361,13 @@ mod tests {
         let github = "https://github.com/settings/tokens/new?description=Git%20TD&scopes=repo,read:user,user:email";
         assert_eq!(validate_external_https_url(gitlab).unwrap(), gitlab);
         assert_eq!(validate_external_https_url(github).unwrap(), github);
+
+        let gitlab_pkce = "https://gitlab.com/oauth/authorize?client_id=12862e65c4b4486946beb0d3a6b5e25a09d72dd9c1002eb0d7d8df19b379e247&redirect_uri=http%3A%2F%2F127.0.0.1%3A47831%2Foauth%2Fcallback&response_type=code&state=abcdef1234567890abcdef1234567890&scope=api%20read_user%20read_repository%20write_repository&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
+        assert!(gitlab_pkce.len() > 260);
+        assert_eq!(
+            validate_external_https_url(gitlab_pkce).unwrap(),
+            gitlab_pkce
+        );
 
         for bad in [
             "",

@@ -103,6 +103,7 @@ export function ProviderConnectCards({
 }: ProviderConnectCardsProps) {
   const [hostStatus, setHostStatus] = useState<ProviderHostStatusResponse | null>(null);
   const [oauthSession, setOauthSession] = useState<ActiveOAuthSession | null>(null);
+  const [copiedOAuthUrl, setCopiedOAuthUrl] = useState(false);
   const [manualDrawer, setManualDrawer] = useState<ProviderKind | null>(null);
   const [showOAuthOnCard, setShowOAuthOnCard] = useState<ProviderKind | null>(null);
 
@@ -186,6 +187,16 @@ export function ProviderConnectCards({
         } else if (res.status === 'cancelled') {
           window.clearInterval(timer);
           setOauthSession(null);
+        } else if (res.status === 'pending' && (res.authorize_url || res.message)) {
+          setOauthSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  authorizeUrl: res.authorize_url ?? prev.authorizeUrl,
+                  message: res.message || prev.message,
+                }
+              : prev,
+          );
         }
       } catch (e) {
         if (cancelled || !mountedRef.current) return;
@@ -774,16 +785,36 @@ export function ProviderConnectCards({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {oauthSession.authorizeUrl && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleOpenExternalTokenPage(oauthSession.authorizeUrl!, spec.title)
-                        }
-                        className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-strong text-[11px] text-cyan-300 flex items-center gap-1 cursor-pointer"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        Reopen
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          data-testid="oauth-open-link-btn"
+                          onClick={() =>
+                            handleOpenExternalTokenPage(oauthSession.authorizeUrl!, spec.title)
+                          }
+                          className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-strong text-[11px] text-cyan-300 flex items-center gap-1 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Open Link
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="oauth-copy-link-btn"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(oauthSession.authorizeUrl!);
+                            setCopiedOAuthUrl(true);
+                            window.setTimeout(() => setCopiedOAuthUrl(false), 1500);
+                          }}
+                          className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-strong text-[11px] text-secondary hover:text-primary flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedOAuthUrl ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          {copiedOAuthUrl ? 'Copied' : 'Copy Link'}
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"

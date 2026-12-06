@@ -53,19 +53,19 @@ See [SECURITY.md](SECURITY.md) for the complete threat model and control details
 
 ## Running Git TD
 
-### 1. Windows Desktop (`Git-TD-v0.5.9-windows-x64-setup.exe` / `Git-TD-v0.5.9-windows-x64.exe`)
+### 1. Windows Desktop (`Git-TD-v0.5.10-windows-x64-setup.exe` / `Git-TD-v0.5.10-windows-x64.exe`)
 Install via the SHA-256 verified PowerShell installer script:
 ```powershell
 powershell -ExecutionPolicy Bypass -File ./scripts/install-windows.ps1
 ```
-Or download the Windows NSIS installer (`Git-TD-v0.5.9-windows-x64-setup.exe`) or portable executable (`Git-TD-v0.5.9-windows-x64.exe`) directly from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page:
-- **Desktop Mode (Default)**: Double-click or run `.\Git-TD-v0.5.9-windows-x64.exe` — binds `127.0.0.1:47831` (falling back across `47832..=47839` / `:0`) with a fresh 256-bit token and opens a chromeless desktop window (`1440x900`).
-- **Headless / Local Server Mode**: `.\Git-TD-v0.5.9-windows-x64.exe --web --port 3141 --no-open`
+Or download the Windows NSIS installer (`Git-TD-v0.5.10-windows-x64-setup.exe`) or portable executable (`Git-TD-v0.5.10-windows-x64.exe`) directly from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page:
+- **Desktop Mode (Default)**: Double-click or run `.\Git-TD-v0.5.10-windows-x64.exe` — binds `127.0.0.1:47831` (falling back across `47832..=47839` / `:0`) with a fresh 256-bit token and opens a chromeless desktop window (`1440x900`).
+- **Headless / Local Server Mode**: `.\Git-TD-v0.5.10-windows-x64.exe --web --port 3141 --no-open`
 
 See [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) for SLSA Build Provenance verification (`gh attestation verify`) and configuring Azure Trusted Signing / SignPath / Apple Developer notarization secrets.
 
-### 2. macOS Universal `.dmg` (`Git-TD-v0.5.9-macos-universal.dmg`)
-Download `Git-TD-v0.5.9-macos-universal.dmg` (Apple Silicon + Intel Universal) from [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases), or build locally on macOS (`./scripts/build-macos-dmg.sh`).
+### 2. macOS Universal `.dmg` (`Git-TD-v0.5.10-macos-universal.dmg`)
+Download `Git-TD-v0.5.10-macos-universal.dmg` (Apple Silicon + Intel Universal) from [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases), or build locally on macOS (`./scripts/build-macos-dmg.sh`).
 
 ---
 
