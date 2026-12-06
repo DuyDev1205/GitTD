@@ -95,8 +95,24 @@ function matchAccountForUrl(rawUrl: string, accounts: ProviderAccount[]): Provid
   return accounts.find((acc) => normalizeProviderHost(acc.host, acc.kind) === host);
 }
 
+const DEFAULT_CLOUD_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'gitlab.com',
+  'bitbucket.org',
+  'api.bitbucket.org',
+]);
+
+function getSelfHostedBaseUrl(acc: ProviderAccount): string | undefined {
+  const rawBase = acc.base_url?.trim();
+  if (!rawBase) return undefined;
+  const normalized = normalizeProviderHost(rawBase, acc.kind);
+  if (DEFAULT_CLOUD_HOSTS.has(normalized)) return undefined;
+  return rawBase;
+}
+
 function getApiTokenPageUrl(acc: ProviderAccount): string {
-  const host = normalizeProviderHost(acc.host, acc.kind);
+  const host = normalizeProviderHost(acc.host || acc.base_url, acc.kind);
   if (acc.kind === 'gitlab') {
     return `https://${host}/-/user_settings/personal_access_tokens?name=Git%20TD&scopes=api,read_user,read_repository,write_repository`;
   }
@@ -279,7 +295,7 @@ export function RepoManagerModal({
     try {
       const start = await api.startBrowserOAuth({
         kind: acc.kind,
-        base_url: acc.base_url || undefined,
+        base_url: getSelfHostedBaseUrl(acc),
         label: acc.label || undefined,
         force_reauth: true,
       });

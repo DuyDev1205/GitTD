@@ -851,16 +851,20 @@ fn resolve_target_host_and_base(
         if parsed.scheme() != "https" {
             return Err(ApiError::bad_request("provider base_url must use https://"));
         }
-        let host = parsed
+        let raw_host = parsed
             .host_str()
             .filter(|h| {
                 !h.is_empty()
                     && !h.starts_with('-')
                     && !h.chars().any(|c| c.is_whitespace() || c.is_control())
             })
-            .ok_or_else(|| ApiError::bad_request("invalid host in provider base_url"))?
-            .to_string();
-        Ok((host, cleaned_base))
+            .ok_or_else(|| ApiError::bad_request("invalid host in provider base_url"))?;
+        let host = crate::state::normalize_provider_host(raw_host, kind);
+        if crate::state::is_default_provider_host(kind, &host) {
+            Ok((host, None))
+        } else {
+            Ok((host, cleaned_base))
+        }
     } else {
         let default_host = match kind {
             ProviderKind::GitHub => "github.com",
@@ -1074,6 +1078,21 @@ pub(crate) fn gcm_auth_mode_env(kind: ProviderKind) -> (&'static str, &'static s
     }
 }
 
+pub(crate) fn gcm_browser_oauth_env(kind: ProviderKind) -> Vec<(&'static str, &'static str)> {
+    let provider_id = match kind {
+        ProviderKind::GitHub => "github",
+        ProviderKind::GitLab => "gitlab",
+        ProviderKind::Bitbucket => "bitbucket",
+    };
+    vec![
+        gcm_auth_mode_env(kind),
+        ("GCM_PROVIDER", provider_id),
+        ("GCM_INTERACTIVE", "always"),
+        ("GCM_GUI_PROMPT", "false"),
+        ("GIT_TERMINAL_PROMPT", "1"),
+    ]
+}
+
 async fn run_git_credential_reject(host: &str) {
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(["credential", "reject"])
@@ -1098,17 +1117,15 @@ async fn run_git_credential_browser_oauth(
     kind: ProviderKind,
     host: &str,
 ) -> Result<(Option<String>, String), String> {
-    let (mode_key, mode_val) = gcm_auth_mode_env(kind);
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(["credential", "fill"])
-        .env(mode_key, mode_val)
-        .env("GCM_INTERACTIVE", "always")
-        .env("GCM_GUI_PROMPT", "true")
-        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for (k, v) in gcm_browser_oauth_env(kind) {
+        cmd.env(k, v);
+    }
     crate::hide_tokio_console_window(&mut cmd);
 
     let mut child = cmd.spawn().map_err(|err| {
@@ -1759,5 +1776,56 @@ mod tests {
             ),
             "Work GitHub"
         );
+    }
+
+    #[test]
+    fn resolve_target_host_and_base_strips_default_cloud_api_hosts() {
+        assert_eq!(
+            resolve_target_host_and_base(ProviderKind::GitHub, Some("https://api.github.com"))
+                .unwrap(),
+            ("github.com".to_string(), None)
+        );
+        assert_eq!(
+            resolve_target_host_and_base(
+                ProviderKind::Bitbucket,
+                Some("https://api.bitbucket.org")
+            )
+            .unwrap(),
+            ("bitbucket.org".to_string(), None)
+        );
+        assert_eq!(
+            resolve_target_host_and_base(ProviderKind::GitLab, Some("https://gitlab.com")).unwrap(),
+            ("gitlab.com".to_string(), None)
+        );
+        assert_eq!(
+            resolve_target_host_and_base(
+                ProviderKind::GitLab,
+                Some("https://gitlab.company.com")
+            )
+            .unwrap(),
+            (
+                "gitlab.company.com".to_string(),
+                Some("https://gitlab.company.com".to_string())
+            )
+        );
+    }
+
+    #[test]
+    fn gcm_browser_oauth_env_forces_direct_browser_without_gui_dialog() {
+        let gl_env = gcm_browser_oauth_env(ProviderKind::GitLab);
+        assert!(gl_env.contains(&("GCM_GUI_PROMPT", "false")));
+        assert!(gl_env.contains(&("GIT_TERMINAL_PROMPT", "1")));
+        assert!(gl_env.contains(&("GCM_GITLAB_AUTHMODES", "browser")));
+        assert!(gl_env.contains(&("GCM_PROVIDER", "gitlab")));
+
+        let gh_env = gcm_browser_oauth_env(ProviderKind::GitHub);
+        assert!(gh_env.contains(&("GCM_GUI_PROMPT", "false")));
+        assert!(gh_env.contains(&("GIT_TERMINAL_PROMPT", "1")));
+        assert!(gh_env.contains(&("GCM_GITHUB_AUTHMODES", "browser")));
+        assert!(gh_env.contains(&("GCM_PROVIDER", "github")));
+
+        let bb_env = gcm_browser_oauth_env(ProviderKind::Bitbucket);
+        assert!(bb_env.contains(&("GCM_BITBUCKET_AUTHMODES", "oauth")));
+        assert!(bb_env.contains(&("GCM_PROVIDER", "bitbucket")));
     }
 }
