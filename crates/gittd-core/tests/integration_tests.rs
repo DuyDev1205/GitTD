@@ -2,13 +2,13 @@ use gittd_core::{
     add_remote, browse_directory, checkout_branch, cherry_pick, clean_display_path, clone_repo,
     commit_changes, compare_revisions, compute_layout, create_branch, create_tag, delete_branch,
     delete_tag, discard, ensure_within_repo, fetch, get_blame, get_commit_detail, get_diff,
-    get_file_conflicts, get_file_history, get_graph, get_reflog, get_refs, get_status,
-    git_version, init_repo, merge, open_repo, parse_conflicts, parse_diff_output,
+    get_file_conflicts, get_file_history, get_git_config, get_graph, get_reflog, get_refs,
+    get_status, git_version, init_repo, merge, open_repo, parse_conflicts, parse_diff_output,
     parse_porcelain_v2_z, pull, pull_then_push, pull_with_mode, push, rebase, redo,
     remove_remote, rename_branch, reset, resolve_conflict, restore_file_from_commit, revert,
-    run_git_raw, stage, stash_apply, stash_drop, stash_save, undo, unstage, validate_arg_safe,
-    validate_ref_name, validate_remote_url, EdgeType, GitError, GpgStatus, LayoutInput, PullMode,
-    RepoState, ResetMode, UndoManager,
+    run_git_raw, set_git_config, stage, stash_apply, stash_drop, stash_save, undo, unstage,
+    validate_arg_safe, validate_ref_name, validate_remote_url, EdgeType, GitConfigScope,
+    GitError, GpgStatus, LayoutInput, PullMode, RepoState, ResetMode, UndoManager,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -181,11 +181,24 @@ async fn test_branching_merging_tags_stashes_blame_reflog_and_graph() {
     let filtered = get_graph(&repo, 100, 0, Some("auth"), None).await.unwrap();
     assert!(filtered.nodes.iter().any(|n| n.sha == c2.sha));
 
-    // Commit detail, blame, reflog
+    // Commit detail (normal, root, AND merge commit), blame, reflog
     let detail = get_commit_detail(&repo, &c2.sha).await.unwrap();
     assert_eq!(detail.files.len(), 1);
     assert_eq!(detail.files[0].path, "auth.rs");
     assert_eq!(detail.files[0].additions, 3);
+    assert_eq!(detail.commit.summary, "feat: add auth module");
+
+    let root_detail = get_commit_detail(&repo, &c1.sha).await.unwrap();
+    assert_eq!(root_detail.files.len(), 1);
+    assert_eq!(root_detail.files[0].path, "README.md");
+    assert_eq!(root_detail.files[0].status, "A");
+
+    let merge_sha = &graph.nodes[0].sha;
+    let merge_detail = get_commit_detail(&repo, merge_sha).await.unwrap();
+    assert_eq!(merge_detail.commit.parents.len(), 2);
+    assert_eq!(merge_detail.files.len(), 1);
+    assert_eq!(merge_detail.files[0].path, "auth.rs");
+    assert_eq!(merge_detail.files[0].additions, 3);
 
     let blame = get_blame(&repo, "auth.rs", Some("HEAD")).await.unwrap();
     assert_eq!(blame.lines.len(), 3);
@@ -914,4 +927,109 @@ async fn test_restore_file_from_commit_compare_revisions_and_file_history() {
         get_file_history(&repo, "-bad", 10).await,
         Err(GitError::ArgumentInjection { .. })
     ));
+}
+
+#[tokio::test]
+async fn test_git_config_read_write_unset_and_security_blocking() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("cfg-repo");
+    init_repo(&repo, Some("main")).await.unwrap();
+
+    // Local scope requires repo
+    assert!(matches!(
+        get_git_config(None, GitConfigScope::Local).await,
+        Err(GitError::InvalidInput { .. })
+    ));
+
+    // Set safe keys in local repo
+    set_git_config(Some(&repo), GitConfigScope::Local, "user.name", Some("Alice Dev"))
+        .await
+        .unwrap();
+    set_git_config(
+        Some(&repo),
+        GitConfigScope::Local,
+        "user.email",
+        Some("alice@example.org"),
+    )
+    .await
+    .unwrap();
+    set_git_config(Some(&repo), GitConfigScope::Local, "pull.ff", Some("only"))
+        .await
+        .unwrap();
+    set_git_config(Some(&repo), GitConfigScope::Local, "pull.rebase", Some("false"))
+        .await
+        .unwrap();
+    set_git_config(Some(&repo), GitConfigScope::Local, "fetch.prune", Some("true"))
+        .await
+        .unwrap();
+    set_git_config(
+        Some(&repo),
+        GitConfigScope::Local,
+        "push.autoSetupRemote",
+        Some("true"),
+    )
+    .await
+    .unwrap();
+    set_git_config(
+        Some(&repo),
+        GitConfigScope::Local,
+        "merge.conflictStyle",
+        Some("zdiff3"),
+    )
+    .await
+    .unwrap();
+
+    let cfg = get_git_config(Some(&repo), GitConfigScope::Local).await.unwrap();
+    assert_eq!(cfg.scope, GitConfigScope::Local);
+    assert_eq!(cfg.user_name.as_deref(), Some("Alice Dev"));
+    assert_eq!(cfg.user_email.as_deref(), Some("alice@example.org"));
+    assert_eq!(cfg.pull_ff.as_deref(), Some("only"));
+    assert_eq!(cfg.pull_rebase.as_deref(), Some("false"));
+    assert_eq!(cfg.fetch_prune.as_deref(), Some("true"));
+    assert_eq!(cfg.push_auto_setup_remote.as_deref(), Some("true"));
+    assert_eq!(cfg.merge_conflict_style.as_deref(), Some("zdiff3"));
+    assert!(cfg.entries.iter().any(|e| e.key == "user.name" && e.value == "Alice Dev"));
+
+    // Unset a key (None and empty string) and verify non-existent unset succeeds cleanly
+    set_git_config(Some(&repo), GitConfigScope::Local, "pull.ff", None)
+        .await
+        .unwrap();
+    set_git_config(Some(&repo), GitConfigScope::Local, "pull.ff", Some(""))
+        .await
+        .unwrap();
+    let cfg2 = get_git_config(Some(&repo), GitConfigScope::Local).await.unwrap();
+    assert_eq!(cfg2.pull_ff, None);
+
+    // Global scope read succeeds (never modifies user's global gitconfig in tests)
+    let global_cfg = get_git_config(None, GitConfigScope::Global).await.unwrap();
+    assert_eq!(global_cfg.scope, GitConfigScope::Global);
+
+    // Strictly block command-execution / dangerous config keys
+    for dangerous in [
+        "core.sshCommand",
+        "core.fsmonitor",
+        "core.hooksPath",
+        "core.pager",
+        "core.editor",
+        "core.askpass",
+        "alias.evil",
+        "credential.helper",
+        "filter.lfs.clean",
+        "diff.external",
+        "difftool.evil.cmd",
+        "mergetool.evil.cmd",
+        "protocol.ext.allow",
+        "uploadpack.packObjectsHook",
+        "receivepack.hook",
+        "remote.origin.uploadpack",
+        "-c",
+        "invalid_no_dot",
+        "bad key.name",
+    ] {
+        let res = set_git_config(Some(&repo), GitConfigScope::Local, dangerous, Some("sh -c id")).await;
+        assert!(
+            matches!(res, Err(GitError::InvalidInput { .. })),
+            "expected InvalidInput for dangerous/invalid key `{dangerous}`, got: {res:?}"
+        );
+    }
 }

@@ -23,6 +23,7 @@ import {
 import type {
   CommitDetailResponse,
   CommitFileChange,
+  CommitNode,
   SecretFinding,
   StatusFileEntry,
   StatusResponse,
@@ -40,6 +41,7 @@ interface RightInspectorProps {
   width: number;
   mode: 'wip' | 'commit';
   selectedSha?: string | null;
+  selectedCommitNode?: CommitNode | null;
   status: StatusResponse | null;
   commitDetail: CommitDetailResponse | null;
   secretFindings: SecretFinding[];
@@ -110,6 +112,7 @@ export const RightInspector = memo(function RightInspector({
   width,
   mode,
   selectedSha,
+  selectedCommitNode,
   status,
   commitDetail,
   secretFindings,
@@ -170,7 +173,17 @@ export const RightInspector = memo(function RightInspector({
     }
   };
 
-  if (mode === 'commit' && selectedSha && (!commitDetail || commitDetail.commit.sha !== selectedSha)) {
+  const activeDetail =
+    mode === 'commit' && commitDetail && (!selectedSha || commitDetail.commit.sha === selectedSha)
+      ? commitDetail
+      : null;
+  const activeCommit =
+    mode === 'commit'
+      ? activeDetail?.commit ??
+        (selectedCommitNode && selectedCommitNode.sha === selectedSha ? selectedCommitNode : null)
+      : null;
+
+  if (mode === 'commit' && selectedSha && !activeCommit) {
     return (
       <aside
         style={{ width }}
@@ -202,8 +215,11 @@ export const RightInspector = memo(function RightInspector({
     );
   }
 
-  if (mode === 'commit' && commitDetail) {
-    const { commit, files, raw_gpg_output } = commitDetail;
+  if (mode === 'commit' && activeCommit) {
+    const commit = activeCommit;
+    const files = activeDetail?.files ?? [];
+    const filesLoading = !activeDetail;
+    const raw_gpg_output = activeDetail?.raw_gpg_output;
     const isGoodGpg = commit.gpg_status === 'good' || commit.gpg_status === 'G';
 
     const modCount = files.filter((f) => f.status === 'M' || f.status === 'R').length;
@@ -313,10 +329,16 @@ export const RightInspector = memo(function RightInspector({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[11px] font-mono">
-                {modCount > 0 && <span className="text-amber-300">{modCount} modified</span>}
-                {addCount > 0 && <span className="text-emerald-300">{addCount} added</span>}
-                {delCount > 0 && <span className="text-rose-300">{delCount} deleted</span>}
-                {files.length === 0 && <span className="text-muted">0 files</span>}
+                {filesLoading ? (
+                  <span className="text-muted">Loading changed files...</span>
+                ) : (
+                  <>
+                    {modCount > 0 && <span className="text-amber-300">{modCount} modified</span>}
+                    {addCount > 0 && <span className="text-emerald-300">{addCount} added</span>}
+                    {delCount > 0 && <span className="text-rose-300">{delCount} deleted</span>}
+                    {files.length === 0 && <span className="text-muted">0 files</span>}
+                  </>
+                )}
               </div>
 
               <div className="flex rounded-md bg-input border border-subtle p-0.5 text-[11px]">
@@ -344,7 +366,12 @@ export const RightInspector = memo(function RightInspector({
             </div>
 
             <div className="divide-y divide-subtle border-t border-subtle">
-              {fileViewMode === 'path' ? (
+              {filesLoading ? (
+                <div className="py-3 space-y-2">
+                  <div className="h-4 w-4/5 rounded bg-card animate-pulse" />
+                  <div className="h-4 w-3/5 rounded bg-card animate-pulse" />
+                </div>
+              ) : fileViewMode === 'path' ? (
                 files.map((f) => (
                   <div
                     key={f.path}

@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::state::StoredAccount;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RefBadgeDto {
     pub name: String,
     pub kind: &'static str,
@@ -41,7 +41,7 @@ impl From<GraphRef> for RefBadgeDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CommitNodeDto {
     pub sha: String,
     pub short_sha: String,
@@ -114,7 +114,7 @@ impl From<GraphResponse> for GraphResponseDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CommitDetailDto {
     pub commit: CommitNodeDto,
     pub files: Vec<CommitFileChange>,

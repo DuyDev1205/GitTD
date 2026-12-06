@@ -57,6 +57,7 @@ interface CommitGraphProps {
   onToggleFocusBranch: () => void;
   onSelectWip: () => void;
   onSelectCommit: (sha: string) => void;
+  onPrefetchCommit?: (sha: string) => void;
   onLoadMore: () => void;
   onCheckout: (target: string) => void;
   onCreateBranchAt: (sha: string) => void;
@@ -102,6 +103,7 @@ export const CommitGraph = memo(function CommitGraph({
   onToggleFocusBranch,
   onSelectWip,
   onSelectCommit,
+  onPrefetchCommit,
   onLoadMore,
   onCheckout,
   onCreateBranchAt,
@@ -131,6 +133,15 @@ export const CommitGraph = memo(function CommitGraph({
   const [showColumnsPopover, setShowColumnsPopover] = useState(false);
   const [hoveredSha, setHoveredSha] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const prefetchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (prefetchTimerRef.current !== null) {
+        window.clearTimeout(prefetchTimerRef.current);
+      }
+    };
+  }, []);
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -259,12 +270,28 @@ export const CommitGraph = memo(function CommitGraph({
     return { edges, edgesBySource, nodePositions, nodeBySha };
   }, [nodes, rowHeight, rowOffset, shaToRow]);
 
-  const handleRowHoverEnter = useCallback((sha: string) => {
-    setHoveredSha(sha);
-  }, []);
+  const handleRowHoverEnter = useCallback(
+    (sha: string) => {
+      setHoveredSha(sha);
+      if (prefetchTimerRef.current !== null) {
+        window.clearTimeout(prefetchTimerRef.current);
+      }
+      if (onPrefetchCommit) {
+        prefetchTimerRef.current = window.setTimeout(() => {
+          prefetchTimerRef.current = null;
+          onPrefetchCommit(sha);
+        }, 60);
+      }
+    },
+    [onPrefetchCommit],
+  );
 
   const handleRowHoverLeave = useCallback((sha: string) => {
     setHoveredSha((curr) => (curr === sha ? null : curr));
+    if (prefetchTimerRef.current !== null) {
+      window.clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
   }, []);
 
   const handleRowContextMenu = useCallback(

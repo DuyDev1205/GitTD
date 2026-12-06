@@ -7,11 +7,11 @@ use axum::Json;
 use gittd_core::{
     add_remote, checkout_branch, cherry_pick, commit_changes, compare_revisions, create_branch,
     create_tag, delete_branch, delete_tag, discard, fetch, get_blame, get_commit_detail, get_diff,
-    get_file_conflicts, get_file_history, get_graph, get_reflog, get_refs, get_status, merge,
-    pull_then_push, pull_with_mode, push, rebase, redo, remove_remote, rename_branch, reset,
-    resolve_conflict, restore_file_from_commit, revert, stage, stash_apply, stash_drop,
-    stash_save, undo, unstage, CompareResponse, FileDiff, PullMode, ResetMode, StatusResponse,
-    UndoRedoResult,
+    get_file_conflicts, get_file_history, get_git_config, get_graph, get_reflog, get_refs,
+    get_status, merge, pull_then_push, pull_with_mode, push, rebase, redo, remove_remote,
+    rename_branch, reset, resolve_conflict, restore_file_from_commit, revert, set_git_config,
+    stage, stash_apply, stash_drop, stash_save, undo, unstage, CompareResponse, FileDiff,
+    GitConfigResponse, GitConfigScope, PullMode, ResetMode, StatusResponse, UndoRedoResult,
 };
 use gittd_security::{scan_staged_git_diff, EphemeralAskpass, SecretFinding};
 use serde::{Deserialize, Serialize};
@@ -418,11 +418,41 @@ pub async fn refs_handler(Query(q): Query<RepoQuery>) -> Result<Json<RefsRespons
 }
 
 pub async fn commit_detail_handler(
+    State(state): State<Arc<AppState>>,
     AxumPath(sha): AxumPath<String>,
     Query(q): Query<RepoQuery>,
 ) -> Result<Json<CommitDetailDto>, ApiError> {
-    let res = get_commit_detail(PathBuf::from(&q.repo).as_path(), &sha).await?;
-    Ok(Json(CommitDetailDto::from(res)))
+    let trimmed_sha = sha.trim();
+    let is_full_hex_sha =
+        trimmed_sha.len() == 40 && trimmed_sha.bytes().all(|b| b.is_ascii_hexdigit());
+    let repo_path = PathBuf::from(&q.repo);
+    let repo_key = if is_full_hex_sha {
+        std::fs::canonicalize(&repo_path)
+            .map(|p| gittd_core::clean_display_path(&p))
+            .unwrap_or_else(|_| gittd_core::clean_display_path(&repo_path))
+    } else {
+        String::new()
+    };
+    let sha_key = if is_full_hex_sha {
+        trimmed_sha.to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+
+    if is_full_hex_sha {
+        if let Some(cached) = state.get_cached_commit_detail(&repo_key, &sha_key).await {
+            return Ok(Json(cached));
+        }
+    }
+
+    let res = get_commit_detail(&repo_path, &sha).await?;
+    let dto = CommitDetailDto::from(res);
+    if is_full_hex_sha {
+        state
+            .put_cached_commit_detail(repo_key, sha_key, dto.clone())
+            .await;
+    }
+    Ok(Json(dto))
 }
 
 pub async fn diff_handler(Query(q): Query<DiffQuery>) -> Result<Json<FileDiff>, ApiError> {
@@ -984,4 +1014,86 @@ pub async fn remote_remove_handler(
 ) -> Result<Json<OkResponse>, ApiError> {
     remove_remote(PathBuf::from(&req.repo).as_path(), &req.name).await?;
     Ok(Json(OkResponse { ok: true }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GitConfigQuery {
+    pub repo: Option<String>,
+    #[serde(default = "default_global_scope")]
+    pub scope: GitConfigScope,
+}
+
+fn default_global_scope() -> GitConfigScope {
+    GitConfigScope::Global
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetGitConfigRequest {
+    pub repo: Option<String>,
+    pub scope: GitConfigScope,
+    pub key: String,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GitConfigSetResponseDto {
+    pub ok: bool,
+    #[serde(flatten)]
+    pub config: GitConfigResponse,
+}
+
+pub async fn git_config_get_handler(
+    Query(q): Query<GitConfigQuery>,
+) -> Result<Json<GitConfigResponse>, ApiError> {
+    let repo_path = q
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let cfg = get_git_config(repo_path.as_deref(), q.scope).await?;
+    Ok(Json(cfg))
+}
+
+pub async fn git_config_set_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SetGitConfigRequest>,
+) -> Result<Json<GitConfigSetResponseDto>, ApiError> {
+    let repo_path = req
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    set_git_config(
+        repo_path.as_deref(),
+        req.scope,
+        &req.key,
+        req.value.as_deref(),
+    )
+    .await?;
+
+    let is_unset = req
+        .value
+        .as_deref()
+        .map(|v| v.trim().is_empty())
+        .unwrap_or(true);
+    state.record_audit(
+        "git.config",
+        "user",
+        &req.key,
+        "success",
+        &format!(
+            "scope={:?} action={}",
+            req.scope,
+            if is_unset { "unset" } else { "set" }
+        ),
+    );
+
+    let cfg = get_git_config(repo_path.as_deref(), req.scope).await?;
+    Ok(Json(GitConfigSetResponseDto {
+        ok: true,
+        config: cfg,
+    }))
 }

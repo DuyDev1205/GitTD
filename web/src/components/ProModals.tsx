@@ -224,6 +224,8 @@ export function FileHistoryModal({
 }
 
 const SHORTCUTS: Array<{ keys: string; desc: string }> = [
+  { keys: 'Ctrl + , / ⌘,', desc: 'Open Settings & Git Config' },
+  { keys: 'Ctrl + 1..9', desc: 'Switch to Repository Tab 1–9' },
   { keys: 'Ctrl + K / ⌘K', desc: 'Open Command Palette' },
   { keys: 'Ctrl + B', desc: 'Toggle Left Refs Sidebar' },
   { keys: 'Ctrl + J', desc: 'Toggle Right Commit / WIP Inspector' },

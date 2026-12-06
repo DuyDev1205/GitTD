@@ -13,8 +13,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-web:
-    name: Build Web Bundle
+  build-frontend:
+    name: Build Frontend Assets
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,28 +23,19 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
-      - name: Build Web UI
+      - name: Build Frontend UI
         working-directory: web
         run: |
           npm ci
           npm run build
-      - name: Package Web Zip
-        run: |
-          VERSION="${GITHUB_REF_NAME:-v0.4.2}"
-          mkdir -p dist/releases
-          (cd web/dist && zip -r "../../dist/releases/gittd-web-${VERSION}.zip" .)
       - uses: actions/upload-artifact@v4
         with:
           name: web-dist
           path: web/dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-web-zip
-          path: dist/releases/gittd-web-*.zip
 
   build-windows:
     name: Build Windows (Portable EXE + Tauri NSIS)
-    needs: build-web
+    needs: build-frontend
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +51,7 @@ jobs:
       - name: Build Standalone Portable EXE
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.4.2" }
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.5.0" }
           cargo build --release -p gittd-server
           New-Item -ItemType Directory -Force -Path dist/releases | Out-Null
           Copy-Item -Force target/release/gittd-server.exe "dist/releases/Git-TD-$version-windows-x64.exe"
@@ -72,7 +63,7 @@ jobs:
       - name: Collect NSIS Installer
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.4.2" }
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.5.0" }
           $nsis = Get-ChildItem -Path @("src-tauri/target", "target") -Recurse -Filter "*.exe" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match 'bundle[\\/]nsis[\\/]' } |
             Select-Object -First 1
@@ -82,6 +73,48 @@ jobs:
           } else {
             Write-Warning "NSIS installer not found under src-tauri/target or target"
           }
+      - name: Sign Windows Binaries (Azure Trusted Signing)
+        if: ${{ env.AZURE_CLIENT_ID != '' }}
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        uses: azure/trusted-signing-action@v0.5.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: dist/releases
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Sign Windows Binaries (Authenticode PFX)
+        if: ${{ env.WINDOWS_CERTIFICATE != '' && env.AZURE_CLIENT_ID == '' }}
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "gittd-codesign.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found in Windows Kits 10" }
+          foreach ($exe in Get-ChildItem "dist/releases/*.exe") {
+            Write-Host "Signing $($exe.Name)"
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $exe.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($exe.Name)" }
+          }
+      - name: Clean Up Temporary Code-Signing Certificate
+        if: always()
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "gittd-codesign.pfx"
+          if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
@@ -89,7 +122,7 @@ jobs:
 
   build-macos:
     name: Build macOS Universal (.dmg)
-    needs: build-web
+    needs: build-frontend
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,12 +139,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build Tauri v2 Universal DMG
         uses: tauri-apps/tauri-action@v0
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: .
           args: --target universal-apple-darwin --bundles dmg --config '{"build":{"beforeBuildCommand":""}}'
       - name: Collect Universal DMG
         run: |
-          VERSION="${GITHUB_REF_NAME:-v0.4.2}"
+          VERSION="${GITHUB_REF_NAME:-v0.5.0}"
           mkdir -p dist/releases
           DMG_FILE="$(find src-tauri/target target -path '*/bundle/dmg/*.dmg' 2>/dev/null | head -n 1 || true)"
           if [[ -z "$DMG_FILE" || ! -f "$DMG_FILE" ]]; then
@@ -127,9 +167,13 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-web, build-windows, build-macos]
+    needs: [build-windows, build-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -137,10 +181,16 @@ jobs:
       - name: Prepare Release Assets & SHA256SUMS
         run: |
           mkdir -p release-assets
-          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \) -exec cp -f {} release-assets/ \;
+          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' \) -exec cp -f {} release-assets/ \;
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
           ls -lh release-assets
+      - name: Generate GitHub Build Provenance Attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/*.exe
+            release-assets/*.dmg
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true

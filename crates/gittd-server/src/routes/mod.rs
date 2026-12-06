@@ -63,6 +63,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/repos/clone", post(repos::clone_repo_handler))
         .route("/repos/browse", post(repos::browse_handler))
         .route("/repos/close", post(repos::close_repo_handler))
+        .route("/repos/reorder", post(repos::reorder_repos_handler))
         .route("/repos/alias", post(repos::set_repo_alias_handler))
         .route("/repos/pick-folder", post(repos::pick_folder_handler))
         // Auto-Updater
@@ -111,6 +112,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/git/remote/push", post(git::remote_push_handler))
         .route("/git/remote/add", post(git::remote_add_handler))
         .route("/git/remote/remove", post(git::remote_remove_handler))
+        .route(
+            "/git/config",
+            get(git::git_config_get_handler).post(git::git_config_set_handler),
+        )
         // Security Center
         .route("/security/status", get(security::security_status_handler))
         .route("/security/vault/init", post(security::vault_init_handler))

@@ -18,16 +18,6 @@ import type { BrowseResponse, ProviderAccount, ReflogEntry } from '../types/api'
 
 function splitBreadcrumbs(fullPath: string): Array<{ label: string; path: string }> {
   if (!fullPath) return [];
-  if (fullPath.startsWith('demo://')) {
-    const rest = fullPath.slice('demo://'.length).split('/').filter(Boolean);
-    const crumbs = [{ label: 'demo://', path: 'demo://' }];
-    let acc = 'demo://';
-    for (const part of rest) {
-      acc = acc.endsWith('/') ? `${acc}${part}` : `${acc}/${part}`;
-      crumbs.push({ label: part, path: acc });
-    }
-    return crumbs;
-  }
 
   const winDrive = fullPath.match(/^([A-Za-z]:)(?:[\\/](.*))?$/);
   if (winDrive) {
@@ -76,7 +66,17 @@ export function RepoManagerModal({
   const [initPath, setInitPath] = useState('');
   const [initBranch, setInitBranch] = useState('main');
   const [cloneUrl, setCloneUrl] = useState(initialClone?.url ?? '');
-  const [cloneDest, setCloneDest] = useState(initialClone?.name ? `D:\\GitLab\\${initialClone.name}` : '');
+  const [cloneDest, setCloneDest] = useState(() => {
+    const baseDir = localStorage.getItem('gittd_default_clone_dir')?.trim();
+    if (initialClone?.name) {
+      if (baseDir) {
+        const sep = baseDir.includes('\\') && !baseDir.includes('/') ? '\\' : '/';
+        return `${baseDir.replace(/[\\/]+$/, '')}${sep}${initialClone.name}`;
+      }
+      return `D:\\GitLab\\${initialClone.name}`;
+    }
+    return baseDir || '';
+  });
   const [cloneAccount, setCloneAccount] = useState(initialClone?.accountId ?? '');
   const [cloneDepth, setCloneDepth] = useState('');
   const [error, setError] = useState<string | null>(null);

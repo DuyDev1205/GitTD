@@ -49,6 +49,11 @@ pub struct CloseRepoRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ReorderReposRequest {
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct SetRepoAliasRequest {
     pub path: String,
     pub alias: Option<String>,
@@ -153,6 +158,21 @@ pub async fn close_repo_handler(
     Json(req): Json<CloseRepoRequest>,
 ) -> Json<ReposResponseDto> {
     state.close_repo(&req.path).await;
+    list_repos(State(state)).await
+}
+
+pub async fn reorder_repos_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ReorderReposRequest>,
+) -> Json<ReposResponseDto> {
+    state.reorder_repos(&req.paths).await;
+    state.record_audit(
+        "repo.reorder",
+        "user",
+        "recent_repos",
+        "success",
+        &format!("Reordered {} repository tabs", req.paths.len()),
+    );
     list_repos(State(state)).await
 }
 

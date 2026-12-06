@@ -762,3 +762,171 @@ async fn repo_alias_restore_file_compare_and_file_history() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn repos_reorder_git_config_and_desktop_only_updater() {
+    let (app, token, tmp) = setup_test_app().await;
+    let repo_1 = tmp.path().join("tab-one");
+    let repo_2 = tmp.path().join("tab-two");
+    let repo_1_str = gittd_core::clean_display_path(&repo_1);
+    let repo_2_str = gittd_core::clean_display_path(&repo_2);
+
+    for p in [&repo_1_str, &repo_2_str] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/repos/init")
+                    .header(header::HOST, "127.0.0.1:3141")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "path": p }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    let canon_1 = gittd_core::clean_display_path(&std::fs::canonicalize(&repo_1).unwrap());
+    let canon_2 = gittd_core::clean_display_path(&std::fs::canonicalize(&repo_2).unwrap());
+
+    // Initially recent is [canon_2, canon_1]; reorder to [canon_1, canon_2]
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/reorder")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "paths": [canon_1, canon_2] }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let reordered = read_json(resp).await;
+    let paths: Vec<&str> = reordered["recent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec![canon_1.as_str(), canon_2.as_str()]);
+
+    // POST /api/v1/git/config (local scope set, read back, unset)
+    for (k, v) in [("user.name", "Ada Lovelace"), ("user.email", "ada@example.com")] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/git/config")
+                    .header(header::HOST, "127.0.0.1:3141")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "repo": canon_1,
+                            "scope": "local",
+                            "key": k,
+                            "value": v
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    let enc_repo = canon_1
+        .replace('%', "%25")
+        .replace(' ', "%20")
+        .replace(':', "%3A")
+        .replace('\\', "%5C")
+        .replace('/', "%2F");
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/git/config?repo={enc_repo}&scope=local"))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cfg = read_json(resp).await;
+    assert_eq!(cfg["scope"], "local");
+    assert_eq!(cfg["user_name"], "Ada Lovelace");
+    assert_eq!(cfg["user_email"], "ada@example.com");
+
+    // Unset user.name with empty value
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/git/config")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "repo": canon_1,
+                        "scope": "local",
+                        "key": "user.name",
+                        "value": ""
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let unset_cfg = read_json(resp).await;
+    assert!(unset_cfg["user_name"].is_null());
+
+    // Dangerous key rejected with 400
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/git/config")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "repo": canon_1,
+                        "scope": "local",
+                        "key": "core.sshCommand",
+                        "value": "calc.exe"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // Updater must NEVER fall back to web zip assets
+    let web_only_assets = vec![gittd_server::updater::GhAsset {
+        name: "gittd-web-v0.5.0.zip".to_string(),
+        browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.0/gittd-web-v0.5.0.zip".to_string(),
+        size: 123_456,
+    }];
+    assert!(gittd_server::updater::pick_platform_asset_with_mode(&web_only_assets, "windows", false).0.is_none());
+    assert!(gittd_server::updater::pick_platform_asset_with_mode(&web_only_assets, "macos", false).0.is_none());
+    assert!(gittd_server::updater::pick_platform_asset_with_mode(&web_only_assets, "linux", false).0.is_none());
+}

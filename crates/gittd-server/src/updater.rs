@@ -60,11 +60,11 @@ struct GhRelease {
     assets: Vec<GhAsset>,
 }
 
-#[derive(Debug, Deserialize)]
-struct GhAsset {
-    name: String,
-    browser_download_url: String,
-    size: u64,
+#[derive(Debug, Clone, Deserialize)]
+pub struct GhAsset {
+    pub name: String,
+    pub browser_download_url: String,
+    pub size: u64,
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -200,7 +200,7 @@ fn is_tauri_installed_windows() -> bool {
     }
 }
 
-fn pick_platform_asset_with_mode<'a>(
+pub fn pick_platform_asset_with_mode<'a>(
     assets: &'a [GhAsset],
     os: &str,
     prefer_installer: bool,
@@ -241,10 +241,7 @@ fn pick_platform_asset_with_mode<'a>(
         }
         _ => {}
     }
-    let fallback = assets
-        .iter()
-        .find(|a| a.name.starts_with("gittd-web-") && a.name.ends_with(".zip"));
-    (fallback, false)
+    (None, false)
 }
 
 fn pick_platform_asset<'a>(assets: &'a [GhAsset], os: &str) -> (Option<&'a GhAsset>, bool) {
@@ -639,6 +636,10 @@ mod tests {
             picked_mac.map(|a| a.name.as_str()),
             Some("Git-TD-v0.4.2-macos-universal.dmg")
         );
+
+        let (picked_linux, can_self_linux) = pick_platform_asset_with_mode(&assets, "linux", false);
+        assert!(picked_linux.is_none());
+        assert!(!can_self_linux);
 
         assert!(is_tauri_exe_name(Path::new(r"C:\Users\dev\AppData\Local\Git TD\Git TD.exe")));
         assert!(is_tauri_exe_name(Path::new("gittd-desktop.exe")));

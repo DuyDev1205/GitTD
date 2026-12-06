@@ -1429,19 +1429,23 @@ async fn read_submodules(repo: &Path) -> Result<Vec<SubmoduleInfo>> {
     Ok(subs)
 }
 
-/// Fetches detailed metadata, changed file stats, and raw GPG verification output for a commit SHA.
+/// Fetches detailed metadata, changed file stats, and raw GPG verification output via a single `git show` call.
 pub async fn get_commit_detail(repo: &Path, sha: &str) -> Result<CommitDetail> {
     validate_ref_or_rev(sha, "sha")?;
     let canonical = validate_repo_dir(repo).await?;
-    let (head_branch, head_sha, is_detached) = read_head_info(&canonical).await;
-    let ref_map = build_ref_map(&canonical, head_branch.as_deref()).await;
 
-    let log_out = run_git_raw(
+    let show_out = run_git_raw(
         Some(&canonical),
         &[
-            "log",
-            "-1",
-            "--format=%x1e%H%x00%P%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cI%x00%G?%x00%GS%x00%D",
+            "show",
+            "-m",
+            "--first-parent",
+            "--root",
+            "-M",
+            "--raw",
+            "--numstat",
+            "--no-abbrev",
+            "--format=%x1e%H%x00%P%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cI%x00%G?%x00%GS%x00%GG%x00%D%x1f",
             sha,
             "--",
         ],
@@ -1450,52 +1454,106 @@ pub async fn get_commit_detail(repo: &Path, sha: &str) -> Result<CommitDetail> {
     )
     .await?;
 
-    let commit = parse_log_records(
-        &log_out.stdout_lossy(),
-        &ref_map,
-        head_sha.as_deref(),
-        is_detached,
-    )
-    .into_iter()
-    .next()
-    .ok_or_else(|| GitError::Parse(format!("commit not found: {sha}")))?;
+    let raw_text = show_out.stdout_lossy();
+    let after_rs = raw_text
+        .split_once('\x1e')
+        .map(|(_, rest)| rest)
+        .unwrap_or(raw_text.as_str());
+    let (header_part, diff_body) = after_rs
+        .split_once('\x1f')
+        .ok_or_else(|| GitError::Parse(format!("commit not found or malformed output: {sha}")))?;
 
-    let gpg_out = run_git_raw(Some(&canonical), &["log", "-1", "--format=%GG", sha, "--"], None, None)
-        .await
-        .ok()
-        .map(|o| o.stdout_lossy().trim().to_string())
-        .filter(|s| !s.is_empty());
+    let fields: Vec<&str> = header_part.split('\0').collect();
+    if fields.len() < 12 {
+        return Err(GitError::Parse(format!(
+            "incomplete commit metadata for {sha}"
+        )));
+    }
 
-    let numstat_out = run_git_raw(
-        Some(&canonical),
-        &["diff-tree", "--no-commit-id", "--numstat", "-r", "--root", "-M", sha],
-        None,
-        None,
-    )
-    .await?;
-    let namestatus_out = run_git_raw(
-        Some(&canonical),
-        &["diff-tree", "--no-commit-id", "--name-status", "-r", "--root", "-M", sha],
-        None,
-        None,
-    )
-    .await?;
+    let full_sha = fields[0].trim().to_string();
+    if full_sha.is_empty() {
+        return Err(GitError::Parse(format!("commit not found: {sha}")));
+    }
+    let short_sha = full_sha.chars().take(7).collect();
+    let parents: Vec<String> = fields[1]
+        .split_whitespace()
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    let summary = fields[2].to_string();
+    let body = fields[3].trim_end().to_string();
+    let author_name = fields[4].to_string();
+    let author_email = fields[5].to_string();
+    let author_date = fields[6].to_string();
+    let committer_date = fields[7].to_string();
+    let gpg_status = GpgStatus::from_git_code(fields[8]);
+    let gpg_signer = {
+        let s = fields[9].trim();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s.to_string())
+        }
+    };
+    let raw_gpg_output = {
+        let g = fields[10].trim();
+        if g.is_empty() {
+            None
+        } else {
+            Some(g.to_string())
+        }
+    };
+    let dec = fields[11];
+    let refs = if dec.trim().is_empty() {
+        Vec::new()
+    } else {
+        parse_decoration_fallback(dec)
+    };
+
+    let commit = CommitNode {
+        sha: full_sha,
+        short_sha,
+        parents,
+        summary,
+        body,
+        author_name,
+        author_email,
+        author_date,
+        committer_date,
+        gpg_status,
+        gpg_signer,
+        refs,
+        lane: 0,
+        color_index: 0,
+        edges: Vec::new(),
+    };
 
     let mut status_map: HashMap<String, (String, Option<String>)> = HashMap::new();
-    for line in namestatus_out.stdout_lossy().lines() {
-        let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() >= 2 {
-            let st = cols[0].chars().next().unwrap_or('M').to_string();
-            if (cols[0].starts_with('R') || cols[0].starts_with('C')) && cols.len() >= 3 {
-                status_map.insert(cols[2].to_string(), (st, Some(cols[1].to_string())));
-            } else {
-                status_map.insert(cols[1].to_string(), (st, None));
+    let mut numstat_lines: Vec<&str> = Vec::new();
+
+    for line in diff_body.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with(':') {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() >= 2 {
+                let raw_status = cols[0].split_whitespace().last().unwrap_or("M");
+                let st = raw_status.chars().next().unwrap_or('M').to_string();
+                if (raw_status.starts_with('R') || raw_status.starts_with('C')) && cols.len() >= 3 {
+                    status_map.insert(cols[2].to_string(), (st, Some(cols[1].to_string())));
+                } else {
+                    status_map.insert(cols[1].to_string(), (st, None));
+                }
             }
+        } else if line.contains('\t') {
+            numstat_lines.push(line);
         }
     }
 
     let mut files = Vec::new();
-    for line in numstat_out.stdout_lossy().lines() {
+    for line in numstat_lines {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 3 {
             continue;
@@ -1530,7 +1588,7 @@ pub async fn get_commit_detail(repo: &Path, sha: &str) -> Result<CommitDetail> {
     Ok(CommitDetail {
         commit,
         files,
-        raw_gpg_output: gpg_out,
+        raw_gpg_output,
     })
 }
 
@@ -1924,4 +1982,225 @@ pub async fn get_file_history(
         path: path.to_string(),
         commits,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GitConfigScope {
+    Global,
+    Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitConfigEntry {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitConfigResponse {
+    pub scope: GitConfigScope,
+    pub user_name: Option<String>,
+    pub user_email: Option<String>,
+    pub default_branch: Option<String>,
+    pub pull_rebase: Option<String>,
+    pub pull_ff: Option<String>,
+    pub fetch_prune: Option<String>,
+    pub core_autocrlf: Option<String>,
+    pub push_auto_setup_remote: Option<String>,
+    pub merge_conflict_style: Option<String>,
+    pub commit_gpgsign: Option<String>,
+    pub user_signingkey: Option<String>,
+    pub entries: Vec<GitConfigEntry>,
+}
+
+fn validate_git_config_key(key: &str) -> Result<()> {
+    validate_text_no_nul(key, "key")?;
+    if key.is_empty() || key.starts_with('-') || key.starts_with('.') || key.ends_with('.') {
+        return Err(GitError::InvalidInput {
+            field: "key".to_string(),
+            reason: "invalid git config key syntax".to_string(),
+        });
+    }
+    if key.chars().any(char::is_whitespace) || !key.contains('.') || key.contains("..") {
+        return Err(GitError::InvalidInput {
+            field: "key".to_string(),
+            reason: "git config key must be valid section.key syntax without whitespace".to_string(),
+        });
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
+        return Err(GitError::InvalidInput {
+            field: "key".to_string(),
+            reason: "git config key may only contain ASCII alphanumeric characters, '-', or '.'"
+                .to_string(),
+        });
+    }
+
+    let lower = key.to_ascii_lowercase();
+    let blocked_exact = [
+        "core.sshcommand",
+        "core.fsmonitor",
+        "core.hookspath",
+        "core.pager",
+        "core.editor",
+        "core.askpass",
+        "diff.external",
+    ];
+    let blocked_prefixes = [
+        "credential.",
+        "alias.",
+        "filter.",
+        "diff.external.",
+        "difftool.",
+        "mergetool.",
+        "protocol.",
+        "uploadpack.",
+        "receivepack.",
+    ];
+    if blocked_exact.contains(&lower.as_str())
+        || blocked_prefixes.iter().any(|p| lower.starts_with(p))
+        || lower.ends_with(".uploadpack")
+        || lower.ends_with(".receivepack")
+    {
+        return Err(GitError::InvalidInput {
+            field: "key".to_string(),
+            reason: "modifying command-execution git config keys is blocked for security"
+                .to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Reads `git config` entries for `Global` or `Local` scope.
+pub async fn get_git_config(
+    repo: Option<&Path>,
+    scope: GitConfigScope,
+) -> Result<GitConfigResponse> {
+    let (repo_dir, scope_flag) = match scope {
+        GitConfigScope::Local => {
+            let p = repo.ok_or_else(|| GitError::InvalidInput {
+                field: "repo".to_string(),
+                reason: "repository path is required for local git config".to_string(),
+            })?;
+            let canonical = validate_repo_dir(p).await?;
+            (Some(canonical), "--local")
+        }
+        GitConfigScope::Global => (None, "--global"),
+    };
+
+    let raw_bytes = match run_git_raw(
+        repo_dir.as_deref(),
+        &["config", scope_flag, "--list", "-z"],
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(out) => out.stdout,
+        Err(GitError::CommandFailed {
+            code: Some(1),
+            ref stderr,
+            ..
+        }) if stderr.trim().is_empty() => Vec::new(),
+        Err(GitError::CommandFailed { ref stderr, .. })
+            if scope == GitConfigScope::Global
+                && stderr.contains("unable to read config file")
+                && stderr.contains("No such file or directory") =>
+        {
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
+
+    let text = String::from_utf8_lossy(&raw_bytes);
+    let mut entries = Vec::new();
+    for rec in text.split('\0') {
+        if rec.is_empty() {
+            continue;
+        }
+        let (k, v) = match rec.split_once('\n') {
+            Some((k, v)) => (k.trim().to_string(), v.to_string()),
+            None => (rec.trim().to_string(), String::new()),
+        };
+        if !k.is_empty() {
+            entries.push(GitConfigEntry { key: k, value: v });
+        }
+    }
+
+    entries.sort_by_key(|e| e.key.to_ascii_lowercase());
+
+    let find_last = |target_key: &str| -> Option<String> {
+        entries
+            .iter()
+            .rev()
+            .find(|e| e.key.eq_ignore_ascii_case(target_key))
+            .map(|e| e.value.clone())
+    };
+
+    Ok(GitConfigResponse {
+        scope,
+        user_name: find_last("user.name"),
+        user_email: find_last("user.email"),
+        default_branch: find_last("init.defaultbranch"),
+        pull_rebase: find_last("pull.rebase"),
+        pull_ff: find_last("pull.ff"),
+        fetch_prune: find_last("fetch.prune"),
+        core_autocrlf: find_last("core.autocrlf"),
+        push_auto_setup_remote: find_last("push.autosetupremote"),
+        merge_conflict_style: find_last("merge.conflictstyle"),
+        commit_gpgsign: find_last("commit.gpgsign"),
+        user_signingkey: find_last("user.signingkey"),
+        entries,
+    })
+}
+
+/// Safely sets or unsets a `git config` key for `Global` or `Local` scope.
+pub async fn set_git_config(
+    repo: Option<&Path>,
+    scope: GitConfigScope,
+    key: &str,
+    value: Option<&str>,
+) -> Result<()> {
+    validate_git_config_key(key)?;
+
+    let (repo_dir, scope_flag) = match scope {
+        GitConfigScope::Local => {
+            let p = repo.ok_or_else(|| GitError::InvalidInput {
+                field: "repo".to_string(),
+                reason: "repository path is required for local git config".to_string(),
+            })?;
+            let canonical = validate_repo_dir(p).await?;
+            (Some(canonical), "--local")
+        }
+        GitConfigScope::Global => (None, "--global"),
+    };
+
+    if let Some(val) = value.filter(|v| !v.trim().is_empty()) {
+        validate_text_no_nul(val, "value")?;
+        run_git_raw(
+            repo_dir.as_deref(),
+            &["config", scope_flag, "--", key, val],
+            None,
+            None,
+        )
+        .await?;
+    } else {
+        match run_git_raw(
+            repo_dir.as_deref(),
+            &["config", scope_flag, "--unset-all", "--", key],
+            None,
+            None,
+        )
+        .await
+        {
+            Ok(_) => {}
+            Err(GitError::CommandFailed { code: Some(5), .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+
+    Ok(())
 }

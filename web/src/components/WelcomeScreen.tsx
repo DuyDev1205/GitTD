@@ -8,7 +8,6 @@ import {
   GitBranch,
   HardDrive,
   Pencil,
-  Play,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -25,7 +24,6 @@ interface WelcomeScreenProps {
   onOpenRepo: (path: string) => void;
   onRemoveRecent: (path: string) => void;
   onSetRepoAlias: (path: string, alias: string | null, color: string | null) => Promise<void>;
-  onPreviewDemo: () => void;
 }
 
 export function WelcomeScreen({
@@ -37,7 +35,6 @@ export function WelcomeScreen({
   onOpenRepo,
   onRemoveRecent,
   onSetRepoAlias,
-  onPreviewDemo,
 }: WelcomeScreenProps) {
   const [drives, setDrives] = useState<string[]>([]);
   const [quickPaths, setQuickPaths] = useState<QuickPath[]>([]);
@@ -67,23 +64,14 @@ export function WelcomeScreen({
             <div>
               <h1 className="text-lg font-semibold text-primary">Git TD Studio</h1>
               <p className="text-xs text-secondary mt-0.5">
-                Fast, secure Git client with Argon2id vault &amp; Pre-Commit Secret Guard
+                Fast, secure Desktop Git client with Argon2id vault &amp; Pre-Commit Secret Guard
               </p>
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onPreviewDemo}
-            className="h-8 px-3 rounded-lg bg-card border border-subtle hover:border-strong text-xs font-medium text-primary flex items-center gap-2 transition cursor-pointer"
-          >
-            <Play className="w-3.5 h-3.5 text-emerald-400" />
-            Preview Demo Repository
-          </button>
         </div>
 
         {/* Clean Action Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="p-4 rounded-xl bg-panel border border-subtle flex flex-col justify-between gap-4">
             <div className="space-y-1.5">
               <FolderOpen className="w-4 h-4 text-emerald-400" />
@@ -138,21 +126,6 @@ export function WelcomeScreen({
               </p>
             </div>
             <span className="text-xs text-secondary">Create repo →</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onPreviewDemo}
-            className="text-left p-4 rounded-xl bg-panel border border-subtle hover:border-strong transition flex flex-col justify-between gap-4 cursor-pointer"
-          >
-            <div className="space-y-1.5">
-              <FolderGit2 className="w-4 h-4 text-amber-400" />
-              <div className="text-sm font-medium text-primary">Interactive Demo</div>
-              <p className="text-xs text-muted leading-relaxed">
-                Explore commit graph, Secret Guard &amp; conflict tools.
-              </p>
-            </div>
-            <span className="text-xs text-secondary">Launch demo →</span>
           </button>
         </div>
 

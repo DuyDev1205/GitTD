@@ -19,6 +19,7 @@ import {
   Plus,
   Redo2,
   RefreshCw,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -28,12 +29,13 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  AppMode,
   BranchRef,
   ProviderAccount,
   PullMode,
   RepoSummary,
+  RepoSwitchModifier,
   SecurityStatusResponse,
+  ShortcutPrefs,
   ThemeName,
 } from '../types/api';
 import { GitTdLogo } from './Logo';
@@ -50,8 +52,6 @@ export const REPO_COLOR_SWATCHES = [
 ];
 
 interface TopBarProps {
-  mode: AppMode;
-  serverAvailable: boolean;
   repos: RepoSummary[];
   activeRepo: string | null;
   headBranch: string | null;
@@ -64,6 +64,7 @@ interface TopBarProps {
   accounts: ProviderAccount[];
   securityStatus: SecurityStatusResponse | null;
   secretFindingsCount: number;
+  shortcutPrefs: ShortcutPrefs;
   showSidebar: boolean;
   showInspector: boolean;
   onToggleSidebar: () => void;
@@ -90,9 +91,15 @@ interface TopBarProps {
   onOpenIntegrations: () => void;
   onOpenSecurity: () => void;
   onOpenReflog: () => void;
+  onOpenSettings: () => void;
   onCycleTheme: () => void;
-  onToggleDemoMode: () => void;
 }
+
+const MODIFIER_LABELS: Record<RepoSwitchModifier, string> = {
+  ctrl: 'Ctrl',
+  alt: 'Alt',
+  'ctrl+shift': 'Ctrl+Shift',
+};
 
 const THEME_LABELS: Record<ThemeName, string> = {
   'studio-dark': 'Studio Dark',
@@ -101,8 +108,6 @@ const THEME_LABELS: Record<ThemeName, string> = {
 };
 
 export const TopBar = memo(function TopBar({
-  mode,
-  serverAvailable,
   repos,
   activeRepo,
   headBranch,
@@ -115,6 +120,7 @@ export const TopBar = memo(function TopBar({
   accounts,
   securityStatus,
   secretFindingsCount,
+  shortcutPrefs,
   showSidebar,
   showInspector,
   onToggleSidebar,
@@ -141,8 +147,8 @@ export const TopBar = memo(function TopBar({
   onOpenIntegrations,
   onOpenSecurity,
   onOpenReflog,
+  onOpenSettings,
   onCycleTheme,
-  onToggleDemoMode,
 }: TopBarProps) {
   const vaultUnlocked = securityStatus?.vault_unlocked ?? false;
   const [openMenu, setOpenMenu] = useState<'pull' | 'push' | 'branch' | null>(null);
@@ -223,25 +229,41 @@ export const TopBar = memo(function TopBar({
 
           {/* Spacious Repo Tabs */}
           <div className="flex items-end gap-1 overflow-x-auto h-full pt-1">
-            {repos.map((repo) => {
+            {repos.map((repo, idx) => {
               const isActive = repo.path === activeRepo;
               const displayLabel = repo.alias || repo.name;
-              const tooltip = `${repo.path} (${repo.name})`;
+              const slotNum = idx < 9 ? idx + 1 : null;
+              const modLabel = MODIFIER_LABELS[shortcutPrefs.repoSwitchModifier] ?? 'Ctrl';
+              const shortcutHint =
+                slotNum && shortcutPrefs.enableRepoNumberShortcuts ? `${modLabel}+${slotNum} • ` : '';
+              const tooltip = `${shortcutHint}${repo.path} (${repo.name})`;
               return (
                 <div
                   key={repo.path}
+                  data-testid={`repo-tab-${idx}`}
                   onClick={() => onSelectRepo(repo.path)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     openAliasPopover(repo, e.clientX);
                   }}
                   title={tooltip}
-                  className={`group h-8 flex items-center gap-2 px-3.5 pr-2 rounded-t-lg text-[13px] font-semibold cursor-pointer transition shrink-0 ${
+                  className={`group h-8 flex items-center gap-2 px-3 pr-2 rounded-t-lg text-[13px] font-semibold cursor-pointer transition shrink-0 ${
                     isActive
                       ? 'bg-canvas text-primary border-t border-x border-subtle relative z-10 -mb-px pb-px'
                       : 'text-secondary hover:bg-hover hover:text-primary border border-transparent'
                   }`}
                 >
+                  {slotNum && shortcutPrefs.showTabNumbers && (
+                    <span
+                      className={`text-[10px] font-mono px-1 py-px rounded leading-none shrink-0 ${
+                        isActive
+                          ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/35'
+                          : 'bg-card/80 text-muted border border-subtle'
+                      }`}
+                    >
+                      {slotNum}
+                    </span>
+                  )}
                   {repo.color ? (
                     <span
                       style={{ backgroundColor: repo.color }}
@@ -342,6 +364,17 @@ export const TopBar = memo(function TopBar({
 
           <button
             type="button"
+            data-testid="topbar-settings-btn"
+            onClick={onOpenSettings}
+            title="Settings, Git Config & Shortcuts (Ctrl+,)"
+            className="h-7 px-2.5 rounded-md bg-card/70 border border-subtle hover:border-strong hover:bg-hover flex items-center gap-1.5 text-xs font-medium text-primary transition cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5 text-indigo-400" />
+            <span className="hidden lg:inline">Settings</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onCycleTheme}
             title={`Theme: ${THEME_LABELS[theme]} (click to switch)`}
             className="h-7 px-2 rounded-md hover:bg-hover flex items-center gap-1.5 text-xs text-secondary hover:text-primary transition cursor-pointer"
@@ -354,25 +387,6 @@ export const TopBar = memo(function TopBar({
               <Moon className="w-3.5 h-3.5 text-indigo-400" />
             )}
             <span className="hidden 2xl:inline font-medium">{THEME_LABELS[theme]}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleDemoMode}
-            title={
-              mode === 'demo'
-                ? serverAvailable
-                  ? 'Demo Repo active — click to switch back to Local Backend'
-                  : 'Standalone Web Demo Mode'
-                : 'Connected to Local Backend — click to preview Demo Repo'
-            }
-            className={`h-6 px-2 rounded-md border text-[10px] font-mono font-semibold transition cursor-pointer ${
-              mode === 'demo'
-                ? 'bg-violet-500/12 border-violet-500/35 text-violet-300'
-                : 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
-            }`}
-          >
-            {mode === 'demo' ? 'DEMO' : 'LOCAL'}
           </button>
         </div>
       </div>

@@ -29,11 +29,11 @@ pub use ops::{
 };
 pub use repo::{
     browse_directory, clone_repo, compare_revisions, detect_repo_state, get_blame,
-    get_commit_detail, get_commit_diffs, get_diff, get_file_history, get_graph, get_reflog,
-    get_refs, get_status, git_version, init_repo, open_repo, parse_blame_porcelain,
-    parse_porcelain_v2_z, BlameLine, BlameResponse, BranchInfo, BrowseResponse, CommitDetail,
-    CommitFileChange, CommitNode, CompareResponse, DirEntry, FileHistoryResponse, GpgStatus,
-    GraphRef, GraphResponse, QuickPath, RefType, ReflogEntry, RefsResponse, RemoteBranchInfo,
-    RemoteInfo, RepoInfo, RepoState, StashInfo, StatusEntry, StatusResponse, SubmoduleInfo,
-    TagInfo, WorktreeInfo,
+    get_commit_detail, get_commit_diffs, get_diff, get_file_history, get_git_config, get_graph,
+    get_reflog, get_refs, get_status, git_version, init_repo, open_repo, parse_blame_porcelain,
+    parse_porcelain_v2_z, set_git_config, BlameLine, BlameResponse, BranchInfo, BrowseResponse,
+    CommitDetail, CommitFileChange, CommitNode, CompareResponse, DirEntry, FileHistoryResponse,
+    GitConfigEntry, GitConfigResponse, GitConfigScope, GpgStatus, GraphRef, GraphResponse,
+    QuickPath, RefType, ReflogEntry, RefsResponse, RemoteBranchInfo, RemoteInfo, RepoInfo,
+    RepoState, StashInfo, StatusEntry, StatusResponse, SubmoduleInfo, TagInfo, WorktreeInfo,
 };

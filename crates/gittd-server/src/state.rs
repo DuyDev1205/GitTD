@@ -12,6 +12,8 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use crate::dto::CommitDetailDto;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServerMode {
@@ -88,6 +90,7 @@ pub struct AppState {
     pub audit: AuditLog,
     pub accounts: Mutex<Vec<StoredAccount>>,
     pub pkce_states: Mutex<HashMap<String, PkcePending>>,
+    pub commit_detail_cache: Mutex<HashMap<(String, String), CommitDetailDto>>,
 }
 
 impl AppState {
@@ -115,6 +118,7 @@ impl AppState {
             audit,
             accounts: Mutex::new(accounts),
             pkce_states: Mutex::new(HashMap::new()),
+            commit_detail_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -202,6 +206,52 @@ impl AppState {
         if active.as_deref() == Some(path) {
             *active = recent.first().map(|r| r.path.clone());
         }
+        save_recent_repos(&self.data_dir.join("recent_repos.json"), &recent, active.as_deref());
+    }
+
+    pub async fn get_cached_commit_detail(
+        &self,
+        repo_key: &str,
+        sha: &str,
+    ) -> Option<CommitDetailDto> {
+        let cache = self.commit_detail_cache.lock().await;
+        cache
+            .get(&(repo_key.to_string(), sha.to_string()))
+            .cloned()
+    }
+
+    pub async fn put_cached_commit_detail(
+        &self,
+        repo_key: String,
+        sha: String,
+        detail: CommitDetailDto,
+    ) {
+        const MAX_COMMIT_CACHE: usize = 512;
+        let mut cache = self.commit_detail_cache.lock().await;
+        if cache.len() >= MAX_COMMIT_CACHE {
+            let to_remove: Vec<(String, String)> =
+                cache.keys().take(MAX_COMMIT_CACHE / 2).cloned().collect();
+            for k in to_remove {
+                cache.remove(&k);
+            }
+        }
+        cache.insert((repo_key, sha), detail);
+    }
+
+    pub async fn reorder_repos(&self, ordered_paths: &[String]) {
+        let mut recent = self.recent_repos.lock().await;
+        let mut reordered = Vec::with_capacity(recent.len());
+        let mut remaining = std::mem::take(&mut *recent);
+
+        for target in ordered_paths {
+            if let Some(pos) = remaining.iter().position(|r| &r.path == target) {
+                reordered.push(remaining.remove(pos));
+            }
+        }
+        reordered.extend(remaining);
+        *recent = reordered;
+
+        let active = self.active_repo.lock().await;
         save_recent_repos(&self.data_dir.join("recent_repos.json"), &recent, active.as_deref());
     }
 

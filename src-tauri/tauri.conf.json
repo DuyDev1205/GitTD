@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Git TD",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "identifier": "com.gittd.desktop",
   "build": {
     "beforeDevCommand": "npm --prefix ../web run dev",
@@ -33,6 +33,9 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "dmg", "app"],
+    "publisher": "Thanh Duy (DuyDev1205)",
+    "copyright": "Copyright © 2026 Thanh Duy",
+    "shortDescription": "Fast, security-first Git client built in Rust",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -41,6 +44,7 @@
       "icons/icon.ico"
     ],
     "windows": {
+      "timestampUrl": "http://timestamp.digicert.com",
       "nsis": {
         "installMode": "currentUser",
         "displayLanguageSelector": false

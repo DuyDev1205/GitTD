@@ -150,18 +150,19 @@ pub async fn validate_repo_dir(repo: &Path) -> Result<PathBuf> {
         return Err(GitError::RepoNotFound(repo.to_path_buf()));
     }
 
-    // Fast path check + authoritative rev-parse check
-    let out = run_git_raw(Some(repo), &["rev-parse", "--git-dir"], None, None).await;
+    let canon = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let cleaned = PathBuf::from(clean_display_path(&canon));
+    let resolved = if cleaned.is_dir() { cleaned } else { canon };
+
+    // Fast path: avoid spawning `git.exe` when `.git` (dir or worktree file) exists directly.
+    if resolved.join(".git").exists() {
+        return Ok(resolved);
+    }
+
+    // Fallback for bare repositories or nested subdirectories.
+    let out = run_git_raw(Some(&resolved), &["rev-parse", "--git-dir"], None, None).await;
     match out {
-        Ok(_) => {
-            let canon = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
-            let cleaned = PathBuf::from(clean_display_path(&canon));
-            if cleaned.is_dir() {
-                Ok(cleaned)
-            } else {
-                Ok(canon)
-            }
-        }
+        Ok(_) => Ok(resolved),
         Err(_) => Err(GitError::NotARepo(repo.to_path_buf())),
     }
 }

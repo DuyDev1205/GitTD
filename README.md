@@ -1,6 +1,6 @@
 # Git TD
 
-**Git TD** is a fast, security-first, GitKraken-inspired Git client built in **100% pure Rust** and **React 19 + TypeScript**. It runs seamlessly as a standalone **Windows `.exe`**, a **macOS Universal `.dmg`** (Apple Silicon + Intel via Tauri v2), or a **Web App** (with interactive Demo Mode and browser-based GitHub/GitLab API support).
+**Git TD** is a fast, security-first, GitKraken-inspired **native Desktop Git client** built in **100% pure Rust** and **React 19 + TypeScript**. It is distributed exclusively for Desktop as a **Windows `.exe`** (NSIS installer & portable standalone executable) and a **macOS Universal `.dmg`** (Apple Silicon + Intel via Tauri v2).
 
 ---
 
@@ -22,7 +22,8 @@ GitTD/
 ```
 
 ### Core Capabilities
-- **Linear / Zed Studio Workspace**: Single tab strip with spacious custom **Repo Aliases & Color Tags** (`13px`), labeled icon toolbar, customizable Graph columns (`⚙`), offline **Plus Jakarta Sans + JetBrains Mono** typography, Welcome Dashboard, and `Path | Tree` file inspector.
+- **Linear / Zed Studio Workspace & Configurable Tab Shortcuts**: Single repo tab strip with numbered slot badges (`1`–`9`), configurable **`Ctrl+1..9` / `Alt+1..9` / `Ctrl+Shift+1..9`** instant repo switching + drag/reorder slots, custom **Repo Aliases & Color Tags**, labeled icon toolbar, customizable Graph columns (`⚙`), offline **Plus Jakarta Sans + JetBrains Mono** typography, Welcome Dashboard, and `Path | Tree` file inspector.
+- **Unified Settings, Git Config & Connections (`Ctrl+,`)**: 2-pane Settings modal covering Appearance & Clone preferences, live **Global (`~/.gitconfig`) & Repository (`.git/config`)** inspection/editing (blocking dangerous command-execution keys), GitHub/GitLab/Bitbucket connections & SSH key management, Shortcut & Tab Slot ordering, and Security/Updater controls.
 - **Silky Metro-Rail Commit Graph & Pro Inspection**: Multi-lane cubic S-curve metro rails with depth halos & hover lineage animation, `Columns ⚙` customization, Pinned Branches, Revision Compare (`compare`), Single-File History (`file-history`), Restore File to Working Tree, 5-pip proportional diff heatbars, and word-level inline diff highlighting.
 - **Native OS Folder Picker & Drive Explorer**: `Choose Folder...` OS dialog (Windows/macOS/Linux), clean `C:\` / `D:\` drive chips (zero `\\?\` UNC prefixes), Quick Path shortcuts, clickable breadcrumbs, and instant `Open Current Folder as Git Repo` detection.
 - **Fast-Forward Pull & Pull-Before-Push**: Split Pull/Push menus (`Pull (fast-forward if possible)`, `Pull (fast-forward only)`, `Pull (rebase)`, `Pull (fast-forward) & Push`) plus an automatic **Push Behind** recovery banner when a push is rejected because the local branch is behind upstream.
@@ -52,17 +53,19 @@ See [SECURITY.md](SECURITY.md) for the complete threat model and control details
 
 ## Running Git TD
 
-### 1. Windows Standalone Executable (`Git-TD-v0.4.2-windows-x64.exe`)
-Download `Git-TD-v0.4.2-windows-x64.exe` (or the NSIS installer `Git-TD-v0.4.2-windows-x64-setup.exe`) from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page:
-- **Desktop Mode (Default)**: Double-click or run `.\Git-TD-v0.4.2-windows-x64.exe` — binds `127.0.0.1:0` with a fresh 256-bit token and opens a chromeless desktop window (`1440x900`).
-- **Web Server Mode**: `.\Git-TD-v0.4.2-windows-x64.exe --web --port 3141`
-- **Headless / CI Mode**: `.\Git-TD-v0.4.2-windows-x64.exe --web --port 3141 --no-open`
+### 1. Windows Desktop (`Git-TD-v0.5.0-windows-x64-setup.exe` / `Git-TD-v0.5.0-windows-x64.exe`)
+Install via the SHA-256 verified PowerShell installer script:
+```powershell
+powershell -ExecutionPolicy Bypass -File ./scripts/install-windows.ps1
+```
+Or download the Windows NSIS installer (`Git-TD-v0.5.0-windows-x64-setup.exe`) or portable executable (`Git-TD-v0.5.0-windows-x64.exe`) directly from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page:
+- **Desktop Mode (Default)**: Double-click or run `.\Git-TD-v0.5.0-windows-x64.exe` — binds `127.0.0.1:0` with a fresh 256-bit token and opens a chromeless desktop window (`1440x900`).
+- **Headless / Local Server Mode**: `.\Git-TD-v0.5.0-windows-x64.exe --web --port 3141 --no-open`
 
-### 2. Live Web App & Static Web Bundle (`gittd-web-v0.4.2.zip`)
-Launch the hosted Web Edition directly at **[https://duydev1205.github.io/GitTD/](https://duydev1205.github.io/GitTD/)**, or extract `gittd-web-v0.4.2.zip` and serve via any static file server. Without a local Rust backend, Git TD automatically launches in **Web Mode** with an interactive multi-branch **Demo Repository** (including Secret Guard, Conflict Resolver, & Push-Behind Pull-Before-Push demos) plus browser-side GitHub/GitLab API connections.
+See [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) for SLSA Build Provenance verification (`gh attestation verify`) and configuring Azure Trusted Signing / SignPath / Apple Developer notarization secrets.
 
-### 3. macOS Universal `.dmg` (Apple Silicon + Intel)
-Build locally on macOS or download from GitHub Actions Release artifacts (`universal-apple-darwin`). See build instructions below.
+### 2. macOS Universal `.dmg` (`Git-TD-v0.5.0-macos-universal.dmg`)
+Download `Git-TD-v0.5.0-macos-universal.dmg` (Apple Silicon + Intel Universal) from [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases), or build locally on macOS (`./scripts/build-macos-dmg.sh`).
 
 ---
 
@@ -72,22 +75,21 @@ Build locally on macOS or download from GitHub Actions Release artifacts (`unive
 - **Rust** (`stable`, e.g. `1.85+` / `1.100.0`)
 - **Node.js** `20+` and `npm`
 
-### Build the Web Frontend
+### Build the Embedded Desktop Frontend
 ```powershell
 cd web
 npm.cmd ci
 npm.cmd run build
 ```
-Or run `./scripts/build-web.ps1` from the repository root.
 
-### Build Pure-Rust Server & Desktop Launcher (Windows / Linux / macOS)
+### Build Pure-Rust Desktop Server & Launcher
 ```powershell
 cargo test --workspace
 cargo build --release -p gittd-server
 ```
-Or package the Windows `.exe` + Web zip + `SHA256SUMS.txt` into `dist/releases/`:
+Or package the Windows portable `.exe` + `SHA256SUMS.txt` into `dist/releases/`:
 ```powershell
-./scripts/build-windows.ps1
+powershell -ExecutionPolicy Bypass -File ./scripts/build-windows.ps1
 ```
 
 ### Build Tauri v2 Native Installer (Windows NSIS `.exe` or macOS Universal `.dmg`)
@@ -106,4 +108,4 @@ If your GitHub CLI OAuth token lacks the `workflow` scope when pushing `.github/
 ```bash
 gh auth refresh -s workflow
 ```
-Then ensure `.github/workflows/ci.yml` and `.github/workflows/release.yml` are present on `main` to trigger automated builds for Web, Windows NSIS/portable `.exe`, and macOS Universal `.dmg`.
+Then ensure `.github/workflows/ci.yml` and `.github/workflows/release.yml` are present on `main` to trigger automated builds for Windows NSIS/portable `.exe` and macOS Universal `.dmg`.

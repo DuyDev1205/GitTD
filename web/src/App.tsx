@@ -1,11 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, CheckCircle2, Info, RefreshCw, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowDown,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Info,
+  Monitor,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import { api, ApiError } from './api/client';
 import { CommitGraph } from './components/CommitGraph';
 import { ConflictResolver } from './components/ConflictResolver';
 import { DiffViewer } from './components/DiffViewer';
 import { IntegrationsHub } from './components/IntegrationsHub';
 import { LeftSidebar } from './components/LeftSidebar';
+import { GitTdLogo } from './components/Logo';
 import {
   CommandPaletteModal,
   InputPromptModal,
@@ -17,6 +28,7 @@ import { PushBehindBanner } from './components/PushBehindBanner';
 import { CompareModal, FileHistoryModal, ShortcutsModal } from './components/ProModals';
 import { RightInspector } from './components/RightInspector';
 import { SecurityCenter } from './components/SecurityCenter';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import { UpdateModal } from './components/UpdateModal';
 import { WelcomeScreen } from './components/WelcomeScreen';
@@ -33,11 +45,24 @@ import type {
   RepoSummary,
   SecretFinding,
   SecurityStatusResponse,
+  ShortcutPrefs,
   SshKeyItem,
   StatusResponse,
   ThemeName,
   UpdateCheckResponse,
 } from './types/api';
+
+const DEFAULT_SHORTCUT_PREFS: ShortcutPrefs = {
+  enableRepoNumberShortcuts: true,
+  repoSwitchModifier: 'ctrl',
+  showTabNumbers: true,
+};
+
+interface ToastItem {
+  id: number;
+  kind: 'success' | 'error' | 'info';
+  message: string;
+}
 
 const THEMES: ThemeName[] = ['studio-dark', 'zed-obsidian', 'studio-light'];
 const LEGACY_THEME_MAP: Record<string, ThemeName> = {
@@ -59,8 +84,7 @@ interface RepoViewSnapshot {
 
 export function App() {
   const [booting, setBooting] = useState(true);
-  const [mode, setMode] = useState<AppMode>('demo');
-  const [serverAvailable, setServerAvailable] = useState(false);
+  const [mode, setMode] = useState<AppMode>('desktop');
   const [health, setHealth] = useState<HealthResponse | null>(null);
 
   const [theme, setTheme] = useState<ThemeName>(() => {
@@ -73,6 +97,24 @@ export function App() {
   const [pullMode, setPullMode] = useState<PullMode>(() => {
     const saved = localStorage.getItem('gittd_pull_mode') as PullMode | null;
     return saved && PULL_MODES.includes(saved) ? saved : 'fast_forward_if_possible';
+  });
+
+  const [shortcutPrefs, setShortcutPrefs] = useState<ShortcutPrefs>(() => {
+    try {
+      const raw = localStorage.getItem('gittd_shortcut_prefs');
+      if (raw) return { ...DEFAULT_SHORTCUT_PREFS, ...(JSON.parse(raw) as Partial<ShortcutPrefs>) };
+    } catch {
+      // ignore invalid stored prefs
+    }
+    return DEFAULT_SHORTCUT_PREFS;
+  });
+
+  const [defaultCloneDir, setDefaultCloneDir] = useState<string>(
+    () => localStorage.getItem('gittd_default_clone_dir') ?? '',
+  );
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
+    const raw = localStorage.getItem('gittd_auto_check_updates');
+    return raw === null ? true : raw === 'true';
   });
 
   const [pushRejected, setPushRejected] = useState<PushRejectedInfo | null>(null);
@@ -116,6 +158,7 @@ export function App() {
     initialClone?: { url: string; accountId?: string; name?: string } | null;
   }>({ open: false });
   const [integrationsTab, setIntegrationsTab] = useState<'accounts' | 'repos' | 'pulls' | 'ci' | null>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [showSecurity, setShowSecurity] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showReflog, setShowReflog] = useState(false);
@@ -138,6 +181,7 @@ export function App() {
   const repoCacheRef = useRef<Map<string, RepoViewSnapshot>>(new Map());
   const branchGraphCacheRef = useRef<Map<string, GraphResponse>>(new Map());
   const commitDetailCacheRef = useRef<Map<string, CommitDetailResponse>>(new Map());
+  const prefetchInFlightRef = useRef<Set<string>>(new Set());
   const switchSeqRef = useRef(0);
   const graphReqSeqRef = useRef(0);
   const commitReqSeqRef = useRef(0);
@@ -168,19 +212,26 @@ export function App() {
     selectedSha,
     commitDetail,
   };
-  const [toast, setToast] = useState<{ kind: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const reposRef = useRef<RepoSummary[]>(repos);
+  reposRef.current = repos;
+  const shortcutPrefsRef = useRef<ShortcutPrefs>(shortcutPrefs);
+  shortcutPrefsRef.current = shortcutPrefs;
+  const toastIdRef = useRef(0);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
-    setToast({ kind, message });
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4500);
-    return () => clearTimeout(t);
-  }, [toast]);
+  const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
+    const id = ++toastIdRef.current;
+    setToasts((prev) => [...prev, { id, kind, message }].slice(-4));
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
 
-  // Apply Theme & PullMode persistence
+  // Apply Theme, PullMode & Settings persistence
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('gittd_theme', theme);
@@ -189,6 +240,18 @@ export function App() {
   useEffect(() => {
     localStorage.setItem('gittd_pull_mode', pullMode);
   }, [pullMode]);
+
+  useEffect(() => {
+    localStorage.setItem('gittd_shortcut_prefs', JSON.stringify(shortcutPrefs));
+  }, [shortcutPrefs]);
+
+  useEffect(() => {
+    localStorage.setItem('gittd_default_clone_dir', defaultCloneDir);
+  }, [defaultCloneDir]);
+
+  useEffect(() => {
+    localStorage.setItem('gittd_auto_check_updates', String(autoCheckUpdates));
+  }, [autoCheckUpdates]);
 
   // Drag resize handlers
   useEffect(() => {
@@ -211,7 +274,8 @@ export function App() {
     };
   }, []);
 
-  // Global keyboard shortcuts (Ctrl+K, Ctrl+B, Ctrl+J, Ctrl+Z, Ctrl+Shift+Z, ?, Escape)
+  // Global keyboard shortcuts (Ctrl+,, Ctrl+1..9, Ctrl+K, Ctrl+B, Ctrl+J, Ctrl+Z, Ctrl+Shift+Z, ?, Escape)
+  const selectRepoActionRef = useRef<(path: string) => void>(() => {});
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -222,7 +286,34 @@ export function App() {
           target.tagName === 'SELECT' ||
           target.isContentEditable);
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const prefs = shortcutPrefsRef.current;
+      if (prefs.enableRepoNumberShortcuts) {
+        const digitMatch = e.code?.match(/^Digit([1-9])$/) ?? (e.key >= '1' && e.key <= '9' ? [e.key, e.key] : null);
+        if (digitMatch) {
+          const idx = Number(digitMatch[1]) - 1;
+          const mod = prefs.repoSwitchModifier;
+          const matchesModifier =
+            mod === 'ctrl'
+              ? (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
+              : mod === 'alt'
+                ? e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+                : (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey;
+
+          if (matchesModifier) {
+            const targetRepo = reposRef.current[idx];
+            e.preventDefault();
+            if (targetRepo) {
+              selectRepoActionRef.current(targetRepo.path);
+            }
+            return;
+          }
+        }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === ',' && !e.altKey) {
+        e.preventDefault();
+        setSettingsTab((curr) => (curr ? null : 'general'));
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setShowCommandPalette((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
@@ -261,6 +352,7 @@ export function App() {
       } else if (e.key === 'Escape') {
         setShowCommandPalette(false);
         setShowShortcuts(false);
+        setSettingsTab(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -307,6 +399,30 @@ export function App() {
         .catch(() => {});
     } else {
       setPullRequests([]);
+    }
+  }, []);
+
+  const prefetchCommitDetail = useCallback(async (sha: string) => {
+    const repo = activeRepoRef.current;
+    if (!repo || !sha) return;
+    const key = `${repo}:${sha}`;
+    if (commitDetailCacheRef.current.has(key) || prefetchInFlightRef.current.has(key)) {
+      return;
+    }
+    const seqAtStart = switchSeqRef.current;
+    prefetchInFlightRef.current.add(key);
+    try {
+      const detail = await api.getCommitDetail(repo, sha);
+      if (seqAtStart === switchSeqRef.current && repo === activeRepoRef.current) {
+        commitDetailCacheRef.current.set(key, detail);
+        if (latestStateRef.current.selectedSha === sha) {
+          setCommitDetail(detail);
+        }
+      }
+    } catch {
+      // silent background prefetch
+    } finally {
+      prefetchInFlightRef.current.delete(key);
     }
   }, []);
 
@@ -408,8 +524,15 @@ export function App() {
           commitDetail: nextCommitDetail,
         });
       }
+
+      // Warm top 5 commits in background so initial clicks hit cache in 0ms
+      for (const node of g.nodes.slice(0, 5)) {
+        if (!commitDetailCacheRef.current.has(`${repoPath}:${node.sha}`)) {
+          prefetchCommitDetail(node.sha);
+        }
+      }
     },
-    [],
+    [prefetchCommitDetail],
   );
 
   const fetchGraphOnly = useCallback(
@@ -503,23 +626,29 @@ export function App() {
     }
   }, [notify]);
 
-  // Initial Bootstrap
-  useEffect(() => {
-    (async () => {
-      try {
-        const boot = await api.bootstrap();
-        setMode(boot.mode);
-        setServerAvailable(api.isServerAvailable());
-        setHealth(boot.health);
+  const bootstrapDesktop = useCallback(async () => {
+    setBooting(true);
+    try {
+      const boot = await api.bootstrap();
+      setMode(boot.mode);
+      setHealth(boot.health);
+      if (boot.mode !== 'desktop-required') {
         await refreshGlobal();
         await loadAllReposAndActive();
-        checkUpdates(true);
-      } finally {
-        setBooting(false);
+        if (autoCheckUpdates) {
+          checkUpdates(true);
+        }
       }
-    })();
+    } finally {
+      setBooting(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Initial Bootstrap
+  useEffect(() => {
+    bootstrapDesktop();
+  }, [bootstrapDesktop]);
 
   // Re-query graph ONLY when search or branchFilter changes (never on commit selection)
   useEffect(() => {
@@ -685,32 +814,6 @@ export function App() {
     [notify],
   );
 
-  const handleToggleDemoMode = useCallback(async () => {
-    switchSeqRef.current += 1;
-    graphReqSeqRef.current += 1;
-    commitReqSeqRef.current += 1;
-    repoCacheRef.current.clear();
-    branchGraphCacheRef.current.clear();
-    commitDetailCacheRef.current.clear();
-    if (mode === 'demo') {
-      if (!serverAvailable) {
-        notify('info', 'Running in Standalone Web Demo Mode (start gittd-server for local repos).');
-        return;
-      }
-      api.switchToServerMode();
-      setMode(api.getMode());
-    } else {
-      api.switchToDemoMode();
-      setMode('demo');
-    }
-    setSelectedSha(null);
-    setCommitDetail(null);
-    setInspectorMode('wip');
-    setPushRejected(null);
-    await refreshGlobal();
-    await loadAllReposAndActive();
-  }, [loadAllReposAndActive, mode, notify, refreshGlobal, serverAvailable]);
-
   const cycleTheme = useCallback(() => {
     setTheme((curr) => {
       const idx = THEMES.indexOf(curr);
@@ -827,6 +930,18 @@ export function App() {
     [notify, refreshRepoData],
   );
 
+  const handleReorderRepos = useCallback(
+    async (paths: string[]) => {
+      try {
+        const res = await api.reorderRepos(paths);
+        setRepos(res.recent);
+      } catch (e) {
+        notify('error', e instanceof Error ? e.message : 'Failed to reorder tabs');
+      }
+    },
+    [notify],
+  );
+
   const handleSetRepoAlias = useCallback(
     async (path: string, alias: string | null, color: string | null) => {
       try {
@@ -874,7 +989,9 @@ export function App() {
     }
   }, [loadAllReposAndActive, notify]);
 
-  // Stable UI callbacks so React.memo prevents re-rendering LeftSidebar / TopBar / RightInspector on commit hover or click
+  selectRepoActionRef.current = handleSelectRepo;
+
+  const handleOpenSettings = useCallback(() => setSettingsTab('general'), []);
   const handleToggleSidebar = useCallback(() => setShowSidebar((v) => !v), []);
   const handleToggleInspector = useCallback(() => setShowInspector((v) => !v), []);
   const handleNewTab = useCallback(() => {
@@ -1095,13 +1212,36 @@ export function App() {
     [runGitAction],
   );
 
+  const selectedCommitNode = useMemo(
+    () => (selectedSha && graph ? graph.nodes.find((n) => n.sha === selectedSha) ?? null : null),
+    [graph, selectedSha],
+  );
+
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.2');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.0');
 
   const commandList: CommandItem[] = useMemo(
     () => [
+      {
+        id: 'settings',
+        label: 'Open Settings & Preferences (Ctrl+,)',
+        category: 'Application',
+        run: () => setSettingsTab('general'),
+      },
+      {
+        id: 'git-config',
+        label: 'Open Git Config (Global / Repository)',
+        category: 'Application',
+        run: () => setSettingsTab('gitconfig'),
+      },
+      {
+        id: 'connections',
+        label: 'Manage GitHub / GitLab / Bitbucket Connections',
+        category: 'Application',
+        run: () => setSettingsTab('connect'),
+      },
       {
         id: 'open-repo',
         label: 'Open / Init / Clone Repository',
@@ -1198,11 +1338,77 @@ export function App() {
     );
   }
 
+  if (mode === 'desktop-required') {
+    return (
+      <div
+        data-testid="desktop-required-gate"
+        className="h-screen w-screen bg-canvas text-primary flex items-center justify-center p-6"
+      >
+        <div className="max-w-lg w-full rounded-2xl bg-panel border border-strong shadow-elevated p-8 space-y-6 text-center">
+          <div className="flex flex-col items-center gap-3">
+            <div className="w-14 h-14 rounded-2xl bg-card border border-subtle flex items-center justify-center">
+              <GitTdLogo size={34} />
+            </div>
+            <div>
+              <h1 className="text-lg font-semibold text-primary">Git TD Desktop App Required</h1>
+              <p className="text-xs text-secondary mt-1.5 leading-relaxed">
+                Git TD runs exclusively as a native Desktop application for{' '}
+                <strong className="text-primary">Windows (.exe)</strong> and{' '}
+                <strong className="text-primary">macOS (.dmg)</strong> with direct Git CLI access,
+                OS Keychain protection, and an Argon2id Master Vault.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 text-left text-xs">
+            <div className="p-3 rounded-xl bg-card border border-subtle space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-primary">
+                <Monitor className="w-3.5 h-3.5 text-cyan-400" />
+                Windows (x64)
+              </div>
+              <div className="text-[11px] font-mono text-muted">
+                Installer (.exe) &amp; Portable (.exe)
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-card border border-subtle space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-primary">
+                <Monitor className="w-3.5 h-3.5 text-emerald-400" />
+                macOS (Universal)
+              </div>
+              <div className="text-[11px] font-mono text-muted">
+                Apple Silicon &amp; Intel (.dmg)
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5">
+            <a
+              href="https://github.com/DuyDev1205/GitTD/releases/latest"
+              target="_blank"
+              rel="noreferrer"
+              className="w-full sm:w-auto px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 transition"
+            >
+              <Download className="w-4 h-4" />
+              Download Git TD Desktop (.exe / .dmg)
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={bootstrapDesktop}
+              className="w-full sm:w-auto px-4 py-2 rounded-lg bg-card border border-subtle hover:border-strong text-xs font-medium text-secondary hover:text-primary flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry Local Backend
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="h-screen w-screen flex flex-col bg-canvas text-primary overflow-hidden">
       <TopBar
-        mode={mode}
-        serverAvailable={serverAvailable}
         repos={repos}
         activeRepo={activeRepo}
         headBranch={graph?.head_branch ?? status?.branch ?? null}
@@ -1215,6 +1421,7 @@ export function App() {
         accounts={accounts}
         securityStatus={securityStatus}
         secretFindingsCount={secretFindings.length}
+        shortcutPrefs={shortcutPrefs}
         showSidebar={showSidebar}
         showInspector={showInspector}
         onToggleSidebar={handleToggleSidebar}
@@ -1241,8 +1448,8 @@ export function App() {
         onOpenIntegrations={handleOpenIntegrationsAccounts}
         onOpenSecurity={handleOpenSecurity}
         onOpenReflog={handleOpenReflog}
+        onOpenSettings={handleOpenSettings}
         onCycleTheme={cycleTheme}
-        onToggleDemoMode={handleToggleDemoMode}
       />
 
       {/* Sleek 2px Top Shimmer Bar while syncing switched repo */}
@@ -1281,12 +1488,6 @@ export function App() {
             onOpenRepo={handleSelectRepo}
             onRemoveRecent={handleCloseRepo}
             onSetRepoAlias={handleSetRepoAlias}
-            onPreviewDemo={async () => {
-              api.switchToDemoMode();
-              setMode('demo');
-              await refreshGlobal();
-              await loadAllReposAndActive();
-            }}
           />
         ) : (
           <>
@@ -1332,6 +1533,7 @@ export function App() {
               onToggleFocusBranch={handleToggleFocusBranch}
               onSelectWip={handleSelectWip}
               onSelectCommit={handleSelectCommit}
+              onPrefetchCommit={prefetchCommitDetail}
               onLoadMore={handleLoadMoreGraph}
               onCheckout={handleCheckout}
               onCreateBranchAt={handleCreateBranchAt}
@@ -1358,6 +1560,7 @@ export function App() {
                   width={inspectorWidth}
                   mode={inspectorMode}
                   selectedSha={selectedSha}
+                  selectedCommitNode={selectedCommitNode}
                   status={status}
                   commitDetail={commitDetail}
                   secretFindings={secretFindings}
@@ -1489,6 +1692,42 @@ export function App() {
         />
       )}
 
+      {settingsTab && (
+        <SettingsModal
+          initialTab={settingsTab}
+          theme={theme}
+          onChangeTheme={setTheme}
+          pullMode={pullMode}
+          onChangePullMode={setPullMode}
+          defaultCloneDir={defaultCloneDir}
+          onChangeDefaultCloneDir={setDefaultCloneDir}
+          autoCheckUpdates={autoCheckUpdates}
+          onChangeAutoCheckUpdates={setAutoCheckUpdates}
+          shortcutPrefs={shortcutPrefs}
+          onChangeShortcutPrefs={setShortcutPrefs}
+          repos={repos}
+          activeRepo={activeRepo}
+          onReorderRepos={handleReorderRepos}
+          accounts={accounts}
+          sshKeys={sshKeys}
+          securityStatus={securityStatus}
+          secretFindingsCount={secretFindings.length}
+          appVersion={appVersion}
+          updateInfo={updateInfo}
+          checkingUpdates={checkingUpdates}
+          onAccountsChanged={refreshGlobal}
+          onSecurityChanged={refreshGlobal}
+          onOpenIntegrations={(t) => setIntegrationsTab(t)}
+          onOpenSecurityCenter={() => setShowSecurity(true)}
+          onOpenUpdater={() => {
+            setShowUpdates(true);
+            checkUpdates(false);
+          }}
+          onNotify={notify}
+          onClose={() => setSettingsTab(null)}
+        />
+      )}
+
       {showUpdates && (
         <UpdateModal
           info={updateInfo}
@@ -1553,28 +1792,47 @@ export function App() {
         />
       )}
 
-      {/* Toast Notification */}
-      {toast && (
+      {/* Bottom-Left Stacked Toast Notifications */}
+      {toasts.length > 0 && (
         <div
-          className={`fixed bottom-9 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg border shadow-elevated flex items-center gap-2 text-xs font-medium ${
-            toast.kind === 'error'
-              ? 'bg-rose-950/95 border-rose-500/60 text-rose-200'
-              : toast.kind === 'success'
-                ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-200'
-                : 'bg-card border-strong text-primary'
-          }`}
+          data-testid="toast-stack"
+          className="fixed bottom-9 left-3 z-50 flex flex-col gap-2 w-[310px] max-w-[calc(100vw-24px)] pointer-events-none"
         >
-          {toast.kind === 'error' ? (
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-          ) : toast.kind === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          ) : (
-            <Info className="w-4 h-4 text-cyan-400 shrink-0" />
-          )}
-          <span>{toast.message}</span>
-          <button type="button" onClick={() => setToast(null)} className="ml-1 opacity-70 hover:opacity-100 cursor-pointer">
-            <X className="w-3.5 h-3.5" />
-          </button>
+          {toasts.map((item) => (
+            <div
+              key={item.id}
+              data-testid={`toast-${item.kind}`}
+              className="pointer-events-auto flex items-stretch rounded-lg bg-card border border-strong text-primary shadow-elevated overflow-hidden animate-toast-slide-in"
+            >
+              <div
+                className={`w-10 flex items-center justify-center shrink-0 ${
+                  item.kind === 'error'
+                    ? 'bg-rose-500 text-white'
+                    : item.kind === 'success'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'bg-sky-500 text-slate-950'
+                }`}
+              >
+                {item.kind === 'error' ? (
+                  <AlertCircle className="w-4 h-4" />
+                ) : item.kind === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4" />
+                ) : (
+                  <Info className="w-4 h-4" />
+                )}
+              </div>
+              <div className="flex-1 px-3 py-2.5 text-xs font-medium leading-snug flex items-center justify-between gap-2 min-w-0">
+                <span className="truncate">{item.message}</span>
+                <button
+                  type="button"
+                  onClick={() => dismissToast(item.id)}
+                  className="p-0.5 rounded text-muted hover:text-primary hover:bg-hover shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

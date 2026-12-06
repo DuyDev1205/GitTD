@@ -1,6 +1,6 @@
 export type ThemeName = 'studio-dark' | 'zed-obsidian' | 'studio-light';
 
-export type AppMode = 'desktop' | 'web' | 'demo';
+export type AppMode = 'desktop' | 'web' | 'desktop-required';
 
 export interface HealthResponse {
   status: string;
@@ -501,4 +501,35 @@ export interface GraphPrefs {
   animations: boolean;
   avatarNodes: boolean;
   density: 'compact' | 'standard' | 'relaxed';
+}
+
+export type GitConfigScope = 'global' | 'local';
+
+export interface GitConfigEntry {
+  key: string;
+  value: string;
+}
+
+export interface GitConfigResponse {
+  scope: GitConfigScope;
+  user_name: string | null;
+  user_email: string | null;
+  default_branch: string | null;
+  pull_rebase: string | null;
+  pull_ff: string | null;
+  fetch_prune: string | null;
+  core_autocrlf: string | null;
+  push_auto_setup_remote: string | null;
+  merge_conflict_style: string | null;
+  commit_gpgsign: string | null;
+  user_signingkey: string | null;
+  entries: GitConfigEntry[];
+}
+
+export type RepoSwitchModifier = 'ctrl' | 'alt' | 'ctrl+shift';
+
+export interface ShortcutPrefs {
+  enableRepoNumberShortcuts: boolean;
+  repoSwitchModifier: RepoSwitchModifier;
+  showTabNumbers: boolean;
 }
