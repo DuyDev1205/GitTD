@@ -140,11 +140,59 @@ fn split_owner_repo(repo_full: &str) -> Result<(&str, &str), ApiError> {
         .ok_or_else(|| ApiError::bad_request("repo must be in owner/name format"))
 }
 
+pub const DEFAULT_GITLAB_PKCE_CLIENT_ID: &str =
+    "12862e65c4b4486946beb0d3a6b5e25a09d72dd9c1002eb0d7d8df19b379e247";
+pub const DEFAULT_GITLAB_PKCE_PORT: u16 = 47831;
+const GITLAB_PKCE_SCOPES: &[&str] = &["api", "read_user", "read_repository", "write_repository"];
+
+pub fn resolve_gitlab_pkce_client_id(
+    explicit_client_id: Option<&str>,
+    base_url: Option<&str>,
+    port: u16,
+) -> Option<String> {
+    if port == 0 {
+        return None;
+    }
+    if let Some(cid) = explicit_client_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(cid.to_string());
+    }
+    if let Ok(env_cid) = std::env::var("GITTD_GITLAB_CLIENT_ID") {
+        let trimmed = env_cid.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let is_default_cloud = match base_url.map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(url) => crate::state::is_default_provider_host(
+            ProviderKind::GitLab,
+            &provider_host_from_base(url, ProviderKind::GitLab),
+        ),
+    };
+    if is_default_cloud && port == DEFAULT_GITLAB_PKCE_PORT {
+        Some(DEFAULT_GITLAB_PKCE_CLIENT_ID.to_string())
+    } else {
+        None
+    }
+}
+
 async fn save_connected_account(
     state: &AppState,
     metadata: gittd_providers::ProviderAccount,
     label: Option<String>,
     token: String,
+) -> ProviderAccountDto {
+    save_connected_account_with_oauth(state, metadata, label, token, None, None, None).await
+}
+
+async fn save_connected_account_with_oauth(
+    state: &AppState,
+    metadata: gittd_providers::ProviderAccount,
+    label: Option<String>,
+    token: String,
+    oauth_client_id: Option<String>,
+    oauth_redirect_uri: Option<String>,
+    refresh_token: Option<String>,
 ) -> ProviderAccountDto {
     let host = provider_host_from_base(&metadata.base_url, metadata.provider);
     let display_label = label
@@ -160,16 +208,53 @@ async fn save_connected_account(
         created_at: Utc::now().to_rfc3339(),
         token: SecretToken::new(token.clone()),
         username_for_git,
+        oauth_client_id: oauth_client_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        oauth_redirect_uri: oauth_redirect_uri
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
     };
     let dto = ProviderAccountDto::from(&stored);
     state.save_token_to_os_store(&dto.id, &token);
     state.try_save_token_to_vault(&dto.id, &token).await;
-
-    {
-        let mut accounts = state.accounts.lock().await;
-        accounts.retain(|a| a.metadata.id != stored.metadata.id);
-        accounts.push(stored);
+    if let Some(rt) = refresh_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        state.save_token_to_os_store(&format!("refresh:{}", dto.id), rt);
     }
+
+    let stale_ids: Vec<String> = {
+        let mut accounts = state.accounts.lock().await;
+        let mut stale = Vec::new();
+        if stored.metadata.provider == ProviderKind::GitLab
+            && !stored.metadata.username.eq_ignore_ascii_case("oauth2")
+        {
+            for acc in accounts.iter() {
+                if acc.metadata.provider == ProviderKind::GitLab
+                    && acc.host.eq_ignore_ascii_case(&stored.host)
+                    && acc.metadata.username.eq_ignore_ascii_case("oauth2")
+                    && acc.metadata.id != stored.metadata.id
+                {
+                    stale.push(acc.metadata.id.clone());
+                }
+            }
+        }
+        accounts.retain(|a| a.metadata.id != stored.metadata.id && !stale.contains(&a.metadata.id));
+        accounts.push(stored);
+        stale
+    };
+
+    if !stale_ids.is_empty() {
+        let mut vault = state.vault.lock().await;
+        let vault_unlocked = vault.status().unlocked;
+        for stale_id in &stale_ids {
+            state.delete_token_from_os_store(stale_id);
+            state.delete_token_from_os_store(&format!("refresh:{stale_id}"));
+            if vault_unlocked {
+                let _ = vault.delete_secret(&format!("provider:{stale_id}"));
+            }
+        }
+    }
+
     state.persist_accounts().await;
     state.record_audit(
         "provider.connect",
@@ -337,7 +422,7 @@ pub async fn gitlab_pkce_start_handler(
     let pkce = client.start_pkce(
         &req.client_id,
         &req.redirect_uri,
-        &["api", "read_user", "write_repository"],
+        GITLAB_PKCE_SCOPES,
     )?;
     state.pkce_states.lock().await.insert(
         pkce.state.clone(),
@@ -383,7 +468,16 @@ pub async fn gitlab_pkce_exchange_handler(
         None => GitLabClient::with_oauth_token("https://gitlab.com", tok.access_token.clone())?,
     };
     let metadata = authed.verify_pat().await?;
-    let dto = save_connected_account(&state, metadata, req.label, tok.access_token).await;
+    let dto = save_connected_account_with_oauth(
+        &state,
+        metadata,
+        req.label,
+        tok.access_token,
+        Some(req.client_id),
+        Some(req.redirect_uri),
+        tok.refresh_token,
+    )
+    .await;
     Ok(Json(dto))
 }
 
@@ -402,6 +496,7 @@ pub async fn disconnect_account_handler(
         }
     }
     state.delete_token_from_os_store(&id);
+    state.delete_token_from_os_store(&format!("refresh:{id}"));
     state.persist_accounts().await;
     state.record_audit("provider.disconnect", "user", &id, "success", "Disconnected account");
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -425,8 +520,12 @@ pub async fn list_repos_handler(
             }
         }
         ProviderKind::GitLab => {
-            let client = gitlab_client_for(&acc)?;
-            client.list_projects(search, 1, 50).await?
+            let repos = with_gitlab_refresh(&state, &acc, |client| {
+                let s = search.map(ToString::to_string);
+                async move { client.list_projects(s.as_deref(), 1, 50).await }
+            })
+            .await?;
+            repos
         }
         ProviderKind::Bitbucket => {
             let client = bitbucket_client_for(&acc)?;
@@ -450,8 +549,12 @@ pub async fn list_pulls_handler(
             client.list_pull_requests(owner, repo, Some("open")).await?
         }
         ProviderKind::GitLab => {
-            let client = gitlab_client_for(&acc)?;
-            client.list_merge_requests(&q.repo, Some("opened")).await?
+            let repo = &q.repo;
+            with_gitlab_refresh(&state, &acc, |client| {
+                let repo = repo.clone();
+                async move { client.list_merge_requests(&repo, Some("opened")).await }
+            })
+            .await?
         }
         ProviderKind::Bitbucket => {
             let (owner, repo) = split_owner_repo(&q.repo)?;
@@ -483,8 +586,20 @@ pub async fn create_pull_handler(
             client.create_pull_request(owner, repo, &payload).await?
         }
         ProviderKind::GitLab => {
-            let client = gitlab_client_for(&acc)?;
-            client.create_merge_request(&req.repo, &payload).await?
+            let repo = &req.repo;
+            let payload_ref = &payload;
+            with_gitlab_refresh(&state, &acc, |client| {
+                let repo = repo.clone();
+                let payload = CreatePullRequest {
+                    title: payload_ref.title.clone(),
+                    body: payload_ref.body.clone(),
+                    source_branch: payload_ref.source_branch.clone(),
+                    target_branch: payload_ref.target_branch.clone(),
+                    draft: payload_ref.draft,
+                };
+                async move { client.create_merge_request(&repo, &payload).await }
+            })
+            .await?
         }
         ProviderKind::Bitbucket => {
             let (owner, repo) = split_owner_repo(&req.repo)?;
@@ -511,8 +626,14 @@ pub async fn merge_pull_handler(
                 .await?
         }
         ProviderKind::GitLab => {
-            let client = gitlab_client_for(&acc)?;
-            client.merge_merge_request(&req.repo, req.number, req.method).await?
+            let repo = &req.repo;
+            let number = req.number;
+            let method = req.method;
+            with_gitlab_refresh(&state, &acc, |client| {
+                let repo = repo.clone();
+                async move { client.merge_merge_request(&repo, number, method).await }
+            })
+            .await?
         }
         ProviderKind::Bitbucket => {
             return Err(ApiError::bad_request(
@@ -537,8 +658,12 @@ pub async fn list_issues_handler(
             client.list_issues(owner, repo, Some("open")).await?
         }
         ProviderKind::GitLab => {
-            let client = gitlab_client_for(&acc)?;
-            client.list_issues(&q.repo, Some("opened")).await?
+            let repo = &q.repo;
+            with_gitlab_refresh(&state, &acc, |client| {
+                let repo = repo.clone();
+                async move { client.list_issues(&repo, Some("opened")).await }
+            })
+            .await?
         }
         ProviderKind::Bitbucket => Vec::new(),
     };
@@ -559,8 +684,14 @@ pub async fn list_ci_handler(
             client.get_ci_checks(owner, repo, &q.git_ref).await?
         }
         ProviderKind::GitLab => {
-            let client = gitlab_client_for(&acc)?;
-            client.get_pipelines(&q.repo, Some(&q.git_ref)).await?
+            let repo = &q.repo;
+            let git_ref = &q.git_ref;
+            with_gitlab_refresh(&state, &acc, |client| {
+                let repo = repo.clone();
+                let git_ref = git_ref.clone();
+                async move { client.get_pipelines(&repo, Some(&git_ref)).await }
+            })
+            .await?
         }
         ProviderKind::Bitbucket => Vec::new(),
     };
@@ -580,8 +711,14 @@ pub async fn upload_ssh_key_handler(
             client.upload_ssh_key(&req.title, &req.key).await?
         }
         ProviderKind::GitLab => {
-            let client = gitlab_client_for(&acc)?;
-            client.upload_ssh_key(&req.title, &req.key).await?
+            let title = &req.title;
+            let key = &req.key;
+            with_gitlab_refresh(&state, &acc, |client| {
+                let title = title.clone();
+                let key = key.clone();
+                async move { client.upload_ssh_key(&title, &key).await }
+            })
+            .await?
         }
         ProviderKind::Bitbucket => {
             let client = bitbucket_client_for(&acc)?;
@@ -609,6 +746,90 @@ fn gitlab_client_for(acc: &StoredAccount) -> Result<GitLabClient, ApiError> {
             &acc.metadata.base_url,
             Some(acc.token.expose().to_string()),
         )?)
+    }
+}
+
+async fn try_refresh_gitlab_account(state: &AppState, acc: &StoredAccount) -> Option<StoredAccount> {
+    if acc.metadata.provider != ProviderKind::GitLab {
+        return None;
+    }
+    let refresh_token = state.load_token_from_os_store(&format!("refresh:{}", acc.metadata.id))?;
+    let client_id = acc
+        .oauth_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            resolve_gitlab_pkce_client_id(
+                None,
+                Some(&acc.metadata.base_url),
+                DEFAULT_GITLAB_PKCE_PORT,
+            )
+        })?;
+    let redirect_uri = acc
+        .oauth_redirect_uri
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http://127.0.0.1:47831/oauth/callback");
+
+    let client = GitLabClient::with_base_url(&acc.metadata.base_url, None).ok()?;
+    let tok = client
+        .refresh_pkce_token(&client_id, redirect_uri, &refresh_token)
+        .await
+        .ok()?;
+
+    state.save_token_to_os_store(&acc.metadata.id, &tok.access_token);
+    state
+        .try_save_token_to_vault(&acc.metadata.id, &tok.access_token)
+        .await;
+    if let Some(next_rt) = tok
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state.save_token_to_os_store(&format!("refresh:{}", acc.metadata.id), next_rt);
+    }
+
+    let updated = {
+        let mut accounts = state.accounts.lock().await;
+        let target = accounts.iter_mut().find(|a| a.metadata.id == acc.metadata.id)?;
+        target.token = SecretToken::new(tok.access_token);
+        target.clone()
+    };
+    state.record_audit(
+        "provider.refresh",
+        "system",
+        &acc.metadata.id,
+        "success",
+        "Refreshed GitLab OAuth PKCE token",
+    );
+    Some(updated)
+}
+
+async fn with_gitlab_refresh<T, F, Fut>(
+    state: &AppState,
+    acc: &StoredAccount,
+    op: F,
+) -> Result<T, ApiError>
+where
+    F: Fn(GitLabClient) -> Fut,
+    Fut: std::future::Future<Output = Result<T, ProviderError>>,
+{
+    let client = gitlab_client_for(acc)?;
+    match op(client).await {
+        Ok(val) => Ok(val),
+        Err(ProviderError::Unauthorized(msg)) => {
+            if let Some(refreshed) = try_refresh_gitlab_account(state, acc).await {
+                let retry_client = gitlab_client_for(&refreshed)?;
+                op(retry_client).await.map_err(ApiError::from)
+            } else {
+                Err(ApiError::from(ProviderError::Unauthorized(msg)))
+            }
+        }
+        Err(err) => Err(ApiError::from(err)),
     }
 }
 
@@ -1202,31 +1423,17 @@ pub async fn oauth_browser_login_handler(
     let session_id = generate_session_token();
 
     if req.kind == ProviderKind::GitLab {
-        let effective_client_id = req
-            .client_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                std::env::var("GITTD_GITLAB_CLIENT_ID")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            });
         let port = state.server_port.load(Ordering::Relaxed);
+        let effective_client_id =
+            resolve_gitlab_pkce_client_id(req.client_id.as_deref(), base_url.as_deref(), port);
 
-        if let Some(client_id) = effective_client_id.filter(|_| port != 0) {
+        if let Some(client_id) = effective_client_id {
             let redirect_uri = format!("http://127.0.0.1:{port}/oauth/callback");
             let client = match base_url.as_deref() {
                 Some(url) => GitLabClient::with_base_url(url, None)?,
                 None => GitLabClient::new(None)?,
             };
-            let pkce = client.start_pkce(
-                &client_id,
-                &redirect_uri,
-                &["api", "read_user", "write_repository"],
-            )?;
+            let pkce = client.start_pkce(&client_id, &redirect_uri, GITLAB_PKCE_SCOPES)?;
             let validated_url = validate_external_https_url(&pkce.authorize_url)?;
 
             state.pkce_states.lock().await.insert(
@@ -1651,7 +1858,16 @@ pub async fn oauth_callback_handler(
         }
     };
 
-    let account = save_connected_account(&state, metadata, pending.label, tok.access_token).await;
+    let account = save_connected_account_with_oauth(
+        &state,
+        metadata,
+        pending.label,
+        tok.access_token,
+        Some(pending.client_id),
+        Some(pending.redirect_uri),
+        tok.refresh_token,
+    )
+    .await;
     if let Some(sid) = pending.session_id.as_deref() {
         let msg = format!("Connected {} ({})", account.username, host);
         update_oauth_session(&state, sid, "authorized", msg, Some(account.clone()), None).await;
@@ -1715,6 +1931,8 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".to_string(),
             token: SecretToken::new("tok-secret-123"),
             username_for_git: "alice".to_string(),
+            oauth_client_id: None,
+            oauth_redirect_uri: None,
         };
 
         let oauth_client = gitlab_client_for(&make_account("oauth")).unwrap();
@@ -1827,5 +2045,119 @@ mod tests {
         let bb_env = gcm_browser_oauth_env(ProviderKind::Bitbucket);
         assert!(bb_env.contains(&("GCM_BITBUCKET_AUTHMODES", "oauth")));
         assert!(bb_env.contains(&("GCM_PROVIDER", "bitbucket")));
+    }
+
+    #[test]
+    fn resolve_gitlab_pkce_client_id_selects_default_on_cloud_port_47831() {
+        assert_eq!(
+            resolve_gitlab_pkce_client_id(None, None, DEFAULT_GITLAB_PKCE_PORT),
+            Some(DEFAULT_GITLAB_PKCE_CLIENT_ID.to_string())
+        );
+        assert_eq!(
+            resolve_gitlab_pkce_client_id(None, Some("https://gitlab.com"), 47831),
+            Some(DEFAULT_GITLAB_PKCE_CLIENT_ID.to_string())
+        );
+        assert_eq!(
+            resolve_gitlab_pkce_client_id(None, Some("https://gitlab.company.com"), 47831),
+            None
+        );
+        assert_eq!(resolve_gitlab_pkce_client_id(None, None, 3141), None);
+        assert_eq!(resolve_gitlab_pkce_client_id(None, None, 0), None);
+        assert_eq!(
+            resolve_gitlab_pkce_client_id(
+                Some("custom-pkce-id"),
+                Some("https://gitlab.company.com"),
+                3141
+            ),
+            Some("custom-pkce-id".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn save_connected_account_prunes_legacy_oauth2_gitlab_placeholder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            crate::state::ServerMode::Web,
+            tmp.path().to_path_buf(),
+            "test-token".to_string(),
+        )
+        .await;
+
+        let legacy_gl = ProviderAccount {
+            id: "gitlab:gitlab.com:oauth2".to_string(),
+            provider: ProviderKind::GitLab,
+            base_url: "https://gitlab.com".to_string(),
+            username: "oauth2".to_string(),
+            display_name: None,
+            avatar_url: None,
+            email: None,
+            scopes: vec!["write_repository".to_string()],
+            auth_method: "oauth".to_string(),
+        };
+        save_connected_account(&state, legacy_gl, None, "old-gcm-tok".to_string()).await;
+
+        let github_acc = ProviderAccount {
+            id: "github:github.com:alice".to_string(),
+            provider: ProviderKind::GitHub,
+            base_url: "https://api.github.com".to_string(),
+            username: "alice".to_string(),
+            display_name: None,
+            avatar_url: None,
+            email: None,
+            scopes: vec![],
+            auth_method: "oauth".to_string(),
+        };
+        save_connected_account(&state, github_acc, None, "gh-tok".to_string()).await;
+
+        let pkce_gl = ProviderAccount {
+            id: "gitlab:gitlab.com:9912".to_string(),
+            provider: ProviderKind::GitLab,
+            base_url: "https://gitlab.com".to_string(),
+            username: "alice_gl".to_string(),
+            display_name: None,
+            avatar_url: None,
+            email: None,
+            scopes: vec![
+                "api".to_string(),
+                "read_user".to_string(),
+                "read_repository".to_string(),
+                "write_repository".to_string(),
+            ],
+            auth_method: "oauth_pkce".to_string(),
+        };
+        save_connected_account_with_oauth(
+            &state,
+            pkce_gl,
+            None,
+            "new-pkce-access".to_string(),
+            Some(DEFAULT_GITLAB_PKCE_CLIENT_ID.to_string()),
+            Some("http://127.0.0.1:47831/oauth/callback".to_string()),
+            Some("new-pkce-refresh".to_string()),
+        )
+        .await;
+
+        let ids: Vec<String> = state
+            .accounts
+            .lock()
+            .await
+            .iter()
+            .map(|a| a.metadata.id.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "github:github.com:alice".to_string(),
+                "gitlab:gitlab.com:9912".to_string()
+            ]
+        );
+        assert_eq!(state.load_token_from_os_store("gitlab:gitlab.com:oauth2"), None);
+        assert_eq!(
+            state.load_token_from_os_store("refresh:gitlab:gitlab.com:9912"),
+            Some("new-pkce-refresh".to_string())
+        );
+
+        state.delete_token_from_os_store("github:github.com:alice");
+        state.delete_token_from_os_store("gitlab:gitlab.com:9912");
+        state.delete_token_from_os_store("refresh:gitlab:gitlab.com:9912");
     }
 }

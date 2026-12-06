@@ -245,7 +245,6 @@ impl GitLabClient {
         }
 
         let secrets = [code, code_verifier];
-        let url = format!("{}/oauth/token", self.base_url);
         let form = [
             ("client_id", client_id.trim()),
             ("code", code.trim()),
@@ -254,15 +253,52 @@ impl GitLabClient {
             ("code_verifier", code_verifier.trim()),
         ];
 
+        self.post_oauth_token_form(&form, &secrets).await
+    }
+
+    /// Refreshes an expired PKCE OAuth2 access token at `POST /oauth/token`.
+    pub async fn refresh_pkce_token(
+        &self,
+        client_id: &str,
+        redirect_uri: &str,
+        refresh_token: &str,
+    ) -> Result<PkceTokenResult, ProviderError> {
+        if client_id.trim().is_empty()
+            || redirect_uri.trim().is_empty()
+            || refresh_token.trim().is_empty()
+        {
+            return Err(ProviderError::InvalidInput(
+                "client_id, redirect_uri, and refresh_token must not be empty".into(),
+            ));
+        }
+
+        let trimmed_refresh = refresh_token.trim();
+        let secrets = [refresh_token, trimmed_refresh];
+        let form = [
+            ("client_id", client_id.trim()),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", trimmed_refresh),
+            ("redirect_uri", redirect_uri.trim()),
+        ];
+
+        self.post_oauth_token_form(&form, &secrets).await
+    }
+
+    async fn post_oauth_token_form(
+        &self,
+        form: &[(&str, &str)],
+        secrets: &[&str],
+    ) -> Result<PkceTokenResult, ProviderError> {
+        let url = format!("{}/oauth/token", self.base_url);
         let resp = self
             .http
             .post(&url)
-            .form(&form)
+            .form(form)
             .send()
             .await
-            .map_err(|e| sanitize_reqwest_error(e, &secrets))?;
+            .map_err(|e| sanitize_reqwest_error(e, secrets))?;
 
-        let token_res: GlOAuthTokenResponse = read_json_response(resp, &secrets).await?;
+        let token_res: GlOAuthTokenResponse = read_json_response(resp, secrets).await?;
         Ok(PkceTokenResult {
             access_token: token_res.access_token,
             refresh_token: token_res.refresh_token,

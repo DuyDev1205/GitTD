@@ -808,3 +808,87 @@ async fn test_additional_github_gitlab_bitbucket_endpoints() {
     assert_eq!(created_bb_pr.number, 2);
     let _ = bb_handle.await.unwrap();
 }
+
+#[tokio::test]
+async fn test_gitlab_refresh_pkce_token_validation_and_redaction() {
+    let dummy_client = GitLabClient::with_base_url("https://gitlab.example.com", None).unwrap();
+    assert!(matches!(
+        dummy_client
+            .refresh_pkce_token("", "http://127.0.0.1:47831/oauth/callback", "rt_123")
+            .await,
+        Err(ProviderError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        dummy_client
+            .refresh_pkce_token("cid_1", "   ", "rt_123")
+            .await,
+        Err(ProviderError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        dummy_client
+            .refresh_pkce_token("cid_1", "http://127.0.0.1:47831/oauth/callback", "")
+            .await,
+        Err(ProviderError::InvalidInput(_))
+    ));
+
+    let old_refresh = "refresh_secret_tok_98765";
+    let (gl_base, gl_handle) = spawn_mock_server(vec![
+        MockResponse::json(
+            r#"{"access_token":"gl_new_access_111","refresh_token":"gl_new_refresh_222","token_type":"Bearer","scope":"api read_user read_repository write_repository","expires_in":7200}"#,
+        ),
+        MockResponse::with_status(
+            "401 Unauthorized",
+            format!(r#"{{"error":"invalid_grant","error_description":"Invalid refresh token {old_refresh}"}}"#),
+        ),
+    ])
+    .await;
+
+    let gl = GitLabClient::with_base_url_and_policy(
+        &gl_base,
+        None,
+        GitLabAuthMode::Bearer,
+        "oauth_pkce",
+        true,
+    )
+    .unwrap();
+
+    let refreshed = gl
+        .refresh_pkce_token(
+            "12862e65c4b4486946beb0d3a6b5e25a09d72dd9c1002eb0d7d8df19b379e247",
+            "http://127.0.0.1:47831/oauth/callback",
+            old_refresh,
+        )
+        .await
+        .unwrap();
+    assert_eq!(refreshed.access_token, "gl_new_access_111");
+    assert_eq!(refreshed.refresh_token.as_deref(), Some("gl_new_refresh_222"));
+    assert_eq!(refreshed.token_type, "Bearer");
+    assert_eq!(
+        refreshed.scope.as_deref(),
+        Some("api read_user read_repository write_repository")
+    );
+    assert_eq!(refreshed.expires_in, Some(7200));
+
+    let err = gl
+        .refresh_pkce_token(
+            "12862e65c4b4486946beb0d3a6b5e25a09d72dd9c1002eb0d7d8df19b379e247",
+            "http://127.0.0.1:47831/oauth/callback",
+            old_refresh,
+        )
+        .await
+        .unwrap_err();
+    match &err {
+        ProviderError::Unauthorized(msg) => {
+            assert!(!msg.contains(old_refresh), "refresh token leaked: {msg}");
+            assert!(msg.contains("[REDACTED]"));
+        }
+        other => panic!("expected Unauthorized, got {other:?}"),
+    }
+
+    let reqs = gl_handle.await.unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].starts_with("POST /oauth/token "));
+    assert!(reqs[0].contains("grant_type=refresh_token"));
+    assert!(reqs[0].contains(&format!("refresh_token={old_refresh}")));
+    assert!(reqs[0].contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A47831%2Foauth%2Fcallback"));
+}

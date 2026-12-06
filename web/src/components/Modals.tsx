@@ -184,6 +184,7 @@ export function RepoManagerModal({
   const [reconnectMessage, setReconnectMessage] = useState<string | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectSessionRef = useRef<string | null>(null);
+  const pendingReconnectedAccountIdRef = useRef<string | null>(null);
   const cloneDestEditedRef = useRef(Boolean(initialClone?.name));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -194,6 +195,13 @@ export function RepoManagerModal({
   );
 
   useEffect(() => {
+    if (pendingReconnectedAccountIdRef.current) {
+      if (accounts.some((a) => a.id === pendingReconnectedAccountIdRef.current)) {
+        setCloneSource(pendingReconnectedAccountIdRef.current);
+        pendingReconnectedAccountIdRef.current = null;
+      }
+      return;
+    }
     if (!initialClone && !userPickedSourceRef.current && cloneSource === 'url' && accounts[0]) {
       setCloneSource(accounts[0].id);
     } else if (cloneSource !== 'url' && !accounts.some((a) => a.id === cloneSource)) {
@@ -301,11 +309,11 @@ export function RepoManagerModal({
       });
 
       if (start.status === 'authorized') {
-        await onAccountsChanged?.();
         const nextAccId = start.account?.id ?? acc.id;
-        if (nextAccId !== acc.id) {
-          setCloneSource(nextAccId);
-        }
+        pendingReconnectedAccountIdRef.current = nextAccId;
+        userPickedSourceRef.current = true;
+        setCloneSource(nextAccId);
+        await onAccountsChanged?.();
         setAccountRepoError(null);
         stopReconnectPolling();
         void fetchAccountRepos(nextAccId, accountRepoSearch);
@@ -331,11 +339,11 @@ export function RepoManagerModal({
           }
           if (st.status === 'authorized') {
             stopReconnectPolling();
-            await onAccountsChanged?.();
             const nextAccId = st.account?.id ?? acc.id;
-            if (nextAccId !== acc.id) {
-              setCloneSource(nextAccId);
-            }
+            pendingReconnectedAccountIdRef.current = nextAccId;
+            userPickedSourceRef.current = true;
+            setCloneSource(nextAccId);
+            await onAccountsChanged?.();
             setAccountRepoError(null);
             void fetchAccountRepos(nextAccId, accountRepoSearch);
             return;
@@ -851,7 +859,7 @@ export function RepoManagerModal({
                           </div>
                           <div className="text-secondary leading-relaxed">
                             {selectedSourceAccount.kind === 'gitlab'
-                              ? 'GitLab Browser OAuth tokens grant read/write repository access for Git clone, pull, and push, while listing projects via API requires a token with read_api / api scope.'
+                              ? 'Sign in with GitLab using Git TD PKCE OAuth to grant full api, read_user, read_repository, and write_repository access — or switch to Clone with URL below.'
                               : 'This connection could not list repositories via API right now. You can still clone any repository directly by URL using this connected account.'}
                           </div>
                           <div className="text-[11px] font-mono text-amber-300/90 break-words">
@@ -873,7 +881,9 @@ export function RepoManagerModal({
                           />
                           {reconnecting
                             ? 'Waiting for Browser Sign-In...'
-                            : `Reconnect ${formatAccountDisplay(selectedSourceAccount).providerName} (Browser OAuth)`}
+                            : selectedSourceAccount.kind === 'gitlab'
+                              ? 'Sign in with GitLab (Full Repo Access)'
+                              : `Reconnect ${formatAccountDisplay(selectedSourceAccount).providerName} (Browser OAuth)`}
                         </button>
                         <button
                           type="button"

@@ -57,6 +57,8 @@ pub struct StoredAccount {
     pub created_at: String,
     pub token: SecretToken,
     pub username_for_git: String,
+    pub oauth_client_id: Option<String>,
+    pub oauth_redirect_uri: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +97,10 @@ struct PersistedAccountMeta {
     host: String,
     created_at: String,
     username_for_git: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth_redirect_uri: Option<String>,
 }
 
 pub struct AppState {
@@ -299,6 +305,8 @@ impl AppState {
                 host: a.host.clone(),
                 created_at: a.created_at.clone(),
                 username_for_git: a.username_for_git.clone(),
+                oauth_client_id: a.oauth_client_id.clone(),
+                oauth_redirect_uri: a.oauth_redirect_uri.clone(),
             })
             .collect();
         if let Ok(json) = serde_json::to_string_pretty(&metas) {
@@ -308,6 +316,10 @@ impl AppState {
 
     pub fn save_token_to_os_store(&self, account_id: &str, token: &str) {
         let _ = os_store::save_os_token(&self.data_dir, account_id, token);
+    }
+
+    pub fn load_token_from_os_store(&self, account_id: &str) -> Option<String> {
+        os_store::load_os_token(&self.data_dir, account_id)
     }
 
     pub fn delete_token_from_os_store(&self, account_id: &str) {
@@ -646,6 +658,8 @@ fn load_persisted_accounts(path: &Path) -> Vec<StoredAccount> {
                 created_at: m.created_at,
                 token: SecretToken::new(""),
                 username_for_git: m.username_for_git,
+                oauth_client_id: m.oauth_client_id,
+                oauth_redirect_uri: m.oauth_redirect_uri,
             }
         })
         .collect()

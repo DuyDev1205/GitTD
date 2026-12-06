@@ -1284,6 +1284,8 @@ async fn os_store_persists_provider_token_across_server_restart_without_vault() 
             created_at: "2026-01-01T00:00:00Z".to_string(),
             token: gittd_providers::SecretToken::new("glpat-dpapi-persisted-secret"),
             username_for_git: "oauth2".to_string(),
+            oauth_client_id: None,
+            oauth_redirect_uri: None,
         });
     }
     state1.persist_accounts().await;

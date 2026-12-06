@@ -1434,7 +1434,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.8');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.9');
 
   const commandList: CommandItem[] = useMemo(
     () => [
