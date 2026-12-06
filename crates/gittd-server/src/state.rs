@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::AtomicU16;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
 use gittd_core::UndoManager;
@@ -11,9 +13,11 @@ use gittd_security::{AuditLog, Vault};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::dto::{CommitDetailDto, ProviderAccountDto};
+use crate::os_store;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -122,7 +126,14 @@ impl AppState {
         let recent_file = load_recent_repos(&data_dir.join("recent_repos.json"));
         let vault = Vault::new(data_dir.join("gittd.vault"));
         let audit = AuditLog::new(data_dir.join("gittd-audit.jsonl"));
-        let accounts = load_persisted_accounts(&data_dir.join("accounts.json"));
+        let mut accounts = load_persisted_accounts(&data_dir.join("accounts.json"));
+        for acc in &mut accounts {
+            if acc.token.expose().is_empty() {
+                if let Some(tok) = os_store::load_os_token(&data_dir, &acc.metadata.id) {
+                    acc.token = SecretToken::new(tok);
+                }
+            }
+        }
         let ui_prefs = load_ui_prefs(&data_dir.join("ui-prefs.json"));
 
         Arc::new(Self {
@@ -295,32 +306,148 @@ impl AppState {
         }
     }
 
-    pub async fn resolve_askpass_secret(
+    pub fn save_token_to_os_store(&self, account_id: &str, token: &str) {
+        let _ = os_store::save_os_token(&self.data_dir, account_id, token);
+    }
+
+    pub fn delete_token_from_os_store(&self, account_id: &str) {
+        os_store::delete_os_token(&self.data_dir, account_id);
+    }
+
+    pub async fn ensure_account_token(&self, account_id: &str) -> AccountTokenLookup {
+        let (kind, host, id) = {
+            let accounts = self.accounts.lock().await;
+            let Some(acc) = accounts.iter().find(|a| a.metadata.id == account_id) else {
+                return AccountTokenLookup::NotFound;
+            };
+            if !acc.token.expose().is_empty() {
+                return AccountTokenLookup::Ready(Box::new(acc.clone()));
+            }
+            (acc.metadata.provider, acc.host.clone(), acc.metadata.id.clone())
+        };
+
+        // 1. Check unlocked Argon2id vault
+        {
+            let mut vault = self.vault.lock().await;
+            if vault.status().unlocked {
+                if let Ok(Some(secret)) = vault.get_secret(&format!("provider:{id}")) {
+                    let tok = secret.expose_secret().to_string();
+                    if !tok.is_empty() {
+                        drop(vault);
+                        let _ = os_store::save_os_token(&self.data_dir, &id, &tok);
+                        if let Some(acc) = self.cache_rehydrated_token(&id, tok, None).await {
+                            return AccountTokenLookup::Ready(Box::new(acc));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Check OS-protected token store (DPAPI / Keychain)
+        if let Some(tok) = os_store::load_os_token(&self.data_dir, &id) {
+            self.try_save_token_to_vault(&id, &tok).await;
+            if let Some(acc) = self.cache_rehydrated_token(&id, tok, None).await {
+                return AccountTokenLookup::Ready(Box::new(acc));
+            }
+        }
+
+        // 3. Silent non-interactive local CLI / GCM rehydration (upgrade recovery)
+        let rehydrated: Option<(Option<String>, String)> = match kind {
+            ProviderKind::GitHub => {
+                if let Some(tok) =
+                    run_local_cred_command_with_timeout("gh", &["auth", "token", "--hostname", &host], 3)
+                        .await
+                {
+                    Some((None, tok))
+                } else {
+                    run_git_credential_fill_with_timeout(&host, 3).await
+                }
+            }
+            ProviderKind::GitLab => {
+                if let Some(tok) = run_local_cred_command_with_timeout(
+                    "glab",
+                    &["config", "get", "token", "--host", &host],
+                    3,
+                )
+                .await
+                {
+                    Some((None, tok))
+                } else {
+                    run_git_credential_fill_with_timeout(&host, 3).await
+                }
+            }
+            ProviderKind::Bitbucket => run_git_credential_fill_with_timeout(&host, 3).await,
+        };
+
+        if let Some((user_hint, tok)) = rehydrated {
+            let _ = os_store::save_os_token(&self.data_dir, &id, &tok);
+            self.try_save_token_to_vault(&id, &tok).await;
+            if let Some(acc) = self.cache_rehydrated_token(&id, tok, user_hint).await {
+                self.persist_accounts().await;
+                return AccountTokenLookup::Ready(Box::new(acc));
+            }
+        }
+
+        AccountTokenLookup::Unavailable
+    }
+
+    async fn cache_rehydrated_token(
+        &self,
+        account_id: &str,
+        token: String,
+        username_hint: Option<String>,
+    ) -> Option<StoredAccount> {
+        let mut accounts = self.accounts.lock().await;
+        let acc = accounts.iter_mut().find(|a| a.metadata.id == account_id)?;
+        acc.token = SecretToken::new(token);
+        if acc.username_for_git.trim().is_empty() {
+            if let Some(u) = username_hint.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                acc.username_for_git = u;
+            }
+        }
+        Some(acc.clone())
+    }
+
+    pub async fn resolve_askpass_credentials(
         &self,
         account_id: Option<&str>,
         remote_url: Option<&str>,
-    ) -> Option<String> {
-        let accounts = self.accounts.lock().await;
-        if let Some(id) = account_id {
-            if let Some(acc) = accounts.iter().find(|a| a.metadata.id == id) {
-                let raw = acc.token.expose();
-                if !raw.is_empty() {
-                    return Some(raw.to_string());
-                }
-            }
-        }
-        if let Some(url_str) = remote_url {
-            if let Ok(parsed) = gittd_providers::parse_remote_url_with_policy(url_str, true) {
-                let host_lower = parsed.host.to_ascii_lowercase();
-                if let Some(acc) = accounts
+    ) -> Option<(String, String)> {
+        let target_id = {
+            let accounts = self.accounts.lock().await;
+            if let Some(id) = account_id {
+                accounts
                     .iter()
-                    .find(|a| a.host.eq_ignore_ascii_case(&host_lower) && !a.token.expose().is_empty())
-                {
-                    return Some(acc.token.expose().to_string());
+                    .find(|a| a.metadata.id == id)
+                    .map(|a| a.metadata.id.clone())
+            } else if let Some(url_str) = remote_url {
+                if let Ok(parsed) = gittd_providers::parse_remote_url_with_policy(url_str, true) {
+                    let host_lower = parsed.host.to_ascii_lowercase();
+                    accounts
+                        .iter()
+                        .find(|a| {
+                            a.host.eq_ignore_ascii_case(&host_lower) && !a.token.expose().is_empty()
+                        })
+                        .or_else(|| {
+                            accounts
+                                .iter()
+                                .find(|a| a.host.eq_ignore_ascii_case(&host_lower))
+                        })
+                        .map(|a| a.metadata.id.clone())
+                } else {
+                    None
                 }
+            } else {
+                None
             }
+        }?;
+
+        match self.ensure_account_token(&target_id).await {
+            AccountTokenLookup::Ready(acc) => {
+                Some((git_username_for(&acc), acc.token.expose().to_string()))
+            }
+            AccountTokenLookup::NotFound | AccountTokenLookup::Unavailable => None,
         }
-        None
     }
 
     pub async fn try_save_token_to_vault(&self, account_id: &str, token: &str) {
@@ -331,17 +458,28 @@ impl AppState {
     }
 
     pub async fn hydrate_tokens_from_vault(&self) {
-        let mut vault = self.vault.lock().await;
-        if !vault.status().unlocked {
-            return;
-        }
-        let mut accounts = self.accounts.lock().await;
-        for acc in accounts.iter_mut() {
-            if acc.token.expose().is_empty() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("provider:{}", acc.metadata.id)) {
-                    acc.token = SecretToken::new(secret.expose_secret().to_string());
+        let hydrated_pairs: Vec<(String, String)> = {
+            let mut vault = self.vault.lock().await;
+            if !vault.status().unlocked {
+                return;
+            }
+            let mut accounts = self.accounts.lock().await;
+            let mut pairs = Vec::new();
+            for acc in accounts.iter_mut() {
+                if acc.token.expose().is_empty() {
+                    if let Ok(Some(secret)) =
+                        vault.get_secret(&format!("provider:{}", acc.metadata.id))
+                    {
+                        let tok = secret.expose_secret().to_string();
+                        acc.token = SecretToken::new(tok.clone());
+                        pairs.push((acc.metadata.id.clone(), tok));
+                    }
                 }
             }
+            pairs
+        };
+        for (id, tok) in hydrated_pairs {
+            let _ = os_store::save_os_token(&self.data_dir, &id, &tok);
         }
     }
 
@@ -538,4 +676,115 @@ fn save_ui_prefs_atomic(
     fs::write(&tmp_path, json).map_err(|e| format!("failed to write temp ui prefs: {e}"))?;
     fs::rename(&tmp_path, path).map_err(|e| format!("failed to persist ui prefs: {e}"))?;
     Ok(())
+}
+
+pub enum AccountTokenLookup {
+    Ready(Box<StoredAccount>),
+    NotFound,
+    Unavailable,
+}
+
+pub fn git_username_for(acc: &StoredAccount) -> String {
+    match acc.metadata.provider {
+        ProviderKind::GitLab => "oauth2".to_string(),
+        ProviderKind::GitHub => {
+            let u = acc.username_for_git.trim();
+            if u.is_empty() {
+                "x-access-token".to_string()
+            } else {
+                u.to_string()
+            }
+        }
+        ProviderKind::Bitbucket => {
+            let u = acc.username_for_git.trim();
+            if u.is_empty() {
+                "x-token-auth".to_string()
+            } else {
+                u.to_string()
+            }
+        }
+    }
+}
+
+pub fn parse_git_credential_output(stdout: &str) -> (Option<String>, Option<String>) {
+    let mut username = None;
+    let mut password = None;
+    for line in stdout.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if let Some(u) = trimmed.strip_prefix("username=") {
+            if !u.trim().is_empty() {
+                username = Some(u.trim().to_string());
+            }
+        } else if let Some(p) = trimmed.strip_prefix("password=") {
+            if !p.trim().is_empty() {
+                password = Some(p.trim().to_string());
+            }
+        }
+    }
+    (username, password)
+}
+
+pub(crate) async fn run_local_cred_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout_secs: u64,
+) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    crate::hide_tokio_console_window(&mut cmd);
+
+    let out = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+pub(crate) async fn run_git_credential_fill_with_timeout(
+    host: &str,
+    timeout_secs: u64,
+) -> Option<(Option<String>, String)> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(["credential", "fill"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    crate::hide_tokio_console_window(&mut cmd);
+
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let payload = format!("protocol=https\nhost={host}\n\n");
+        let _ = stdin.write_all(payload.as_bytes()).await;
+        drop(stdin);
+    }
+
+    let out = match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+        .await
+    {
+        Ok(Ok(o)) => o,
+        _ => return None,
+    };
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (username, password) = parse_git_credential_output(&stdout);
+    password.map(|pw| (username, pw))
 }

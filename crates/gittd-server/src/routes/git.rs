@@ -379,11 +379,11 @@ async fn resolve_remote_askpass(
             remote_url = Some(r.fetch_url.clone());
         }
     }
-    let secret = state
-        .resolve_askpass_secret(account_id, remote_url.as_deref())
+    let creds = state
+        .resolve_askpass_credentials(account_id, remote_url.as_deref())
         .await;
-    match secret.as_deref() {
-        Some(sec) => Ok(Some(EphemeralAskpass::new(sec)?)),
+    match creds {
+        Some((user, sec)) => Ok(Some(EphemeralAskpass::with_username(&user, &sec)?)),
         None => Ok(None),
     }
 }

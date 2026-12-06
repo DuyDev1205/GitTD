@@ -294,6 +294,7 @@ pub fn verify_authorization_header(expected_token: &str, header_value: Option<&s
 /// Credentials never touch `.git/config` or command-line arguments.
 pub struct EphemeralAskpass {
     script_path: PathBuf,
+    username: Option<String>,
     secret: SecretString,
 }
 
@@ -301,6 +302,7 @@ impl std::fmt::Debug for EphemeralAskpass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EphemeralAskpass")
             .field("script_path", &self.script_path)
+            .field("username", &self.username)
             .field("secret", &"[REDACTED]")
             .finish()
     }
@@ -313,8 +315,19 @@ impl Drop for EphemeralAskpass {
 }
 
 impl EphemeralAskpass {
-    /// Create a new temporary `GIT_ASKPASS` script for `secret`.
+    /// Create a new temporary `GIT_ASKPASS` script for `secret` with default `"oauth2"` username.
     pub fn new(secret: &str) -> Result<Self, SecurityError> {
+        Self::with_username("oauth2", secret)
+    }
+
+    /// Create a new temporary `GIT_ASKPASS` script returning `username` for username prompts
+    /// and `secret` for password/token prompts.
+    pub fn with_username(username: &str, secret: &str) -> Result<Self, SecurityError> {
+        if username.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+            return Err(SecurityError::InvalidInput(
+                "askpass username cannot contain NUL or newline characters".to_string(),
+            ));
+        }
         if secret.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
             return Err(SecurityError::InvalidInput(
                 "askpass secret cannot contain NUL or newline characters".to_string(),
@@ -332,9 +345,9 @@ impl EphemeralAskpass {
         let script_path = dir.join(format!("gittd-askpass-{}-{rand_hex}.sh", std::process::id()));
 
         #[cfg(windows)]
-        let script_body = b"@echo off\r\nsetlocal EnableDelayedExpansion\r\nif defined GITTD_ASKPASS_SECRET (echo(!GITTD_ASKPASS_SECRET!)\r\n".to_vec();
+        let script_body = b"@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"GITTD_PROMPT=%~1\"\r\nif defined GITTD_PROMPT (\r\n  if /I \"!GITTD_PROMPT:~0,8!\"==\"Username\" (\r\n    if defined GITTD_ASKPASS_USERNAME (echo(!GITTD_ASKPASS_USERNAME!) else (echo(oauth2)\r\n    exit /b 0\r\n  )\r\n)\r\nif defined GITTD_ASKPASS_SECRET (echo(!GITTD_ASKPASS_SECRET!)\r\n".to_vec();
         #[cfg(not(windows))]
-        let script_body = b"#!/bin/sh\nprintf '%s\\n' \"$GITTD_ASKPASS_SECRET\"\n".to_vec();
+        let script_body = b"#!/bin/sh\ncase \"$1\" in\n  [Uu]sername*) printf '%s\\n' \"${GITTD_ASKPASS_USERNAME:-oauth2}\" ;;\n  *) printf '%s\\n' \"$GITTD_ASKPASS_SECRET\" ;;\nesac\n".to_vec();
 
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
@@ -355,8 +368,15 @@ impl EphemeralAskpass {
             fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700))?;
         }
 
+        let stored_username = if username.is_empty() {
+            None
+        } else {
+            Some(username.to_string())
+        };
+
         Ok(Self {
             script_path,
+            username: stored_username,
             secret: SecretString::new(secret),
         })
     }
@@ -373,6 +393,9 @@ impl EphemeralAskpass {
             "GIT_ASKPASS".to_string(),
             self.script_path.to_string_lossy().into_owned(),
         );
+        if let Some(username) = &self.username {
+            env.insert("GITTD_ASKPASS_USERNAME".to_string(), username.clone());
+        }
         env.insert(
             "GITTD_ASKPASS_SECRET".to_string(),
             self.secret.expose_secret().to_string(),
@@ -519,5 +542,52 @@ mod tests {
             !path_copy.exists(),
             "EphemeralAskpass script should be deleted on Drop"
         );
+    }
+
+    #[test]
+    fn ephemeral_askpass_handles_username_and_password_prompts() {
+        let run_prompt = |askpass: &EphemeralAskpass, prompt: &str| -> String {
+            let mut cmd = if cfg!(windows) {
+                let mut c = Command::new("cmd.exe");
+                c.arg("/C").arg(askpass.script_path()).arg(prompt);
+                c
+            } else {
+                let mut c = Command::new(askpass.script_path());
+                c.arg(prompt);
+                c
+            };
+            crate::hide_console_window(&mut cmd);
+            cmd.envs(askpass.env_vars());
+            let out = cmd.output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout)
+                .trim_end_matches(&['\r', '\n'][..])
+                .to_string()
+        };
+
+        let secret = concat!("glpat-", "Askpass&Test!", "Token%99");
+        let default_askpass = EphemeralAskpass::new(secret).unwrap();
+        assert_eq!(
+            run_prompt(&default_askpass, "Username for 'https://gitlab.com':"),
+            "oauth2"
+        );
+        assert_eq!(
+            run_prompt(&default_askpass, "Password for 'https://oauth2@gitlab.com':"),
+            secret
+        );
+
+        let custom_askpass = EphemeralAskpass::with_username("DuyDev1205", secret).unwrap();
+        assert_eq!(
+            run_prompt(&custom_askpass, "username for 'https://github.com':"),
+            "DuyDev1205"
+        );
+        assert_eq!(
+            run_prompt(&custom_askpass, "Password for 'https://DuyDev1205@github.com':"),
+            secret
+        );
+
+        // Rejects control characters in username
+        assert!(EphemeralAskpass::with_username("bad\nuser", secret).is_err());
+        assert!(EphemeralAskpass::with_username("bad\0user", secret).is_err());
     }
 }

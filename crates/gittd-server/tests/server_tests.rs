@@ -1253,3 +1253,65 @@ async fn oauth_callback_and_browser_login_session_guards() {
     let cancelled = read_json(resp).await;
     assert_eq!(cancelled["status"], "cancelled");
 }
+
+#[tokio::test]
+async fn os_store_persists_provider_token_across_server_restart_without_vault() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().to_path_buf();
+
+    let state1 = AppState::new(
+        ServerMode::Web,
+        data_dir.clone(),
+        "test-session-token-1".to_string(),
+    )
+    .await;
+    {
+        let mut accounts = state1.accounts.lock().await;
+        accounts.push(gittd_server::state::StoredAccount {
+            metadata: gittd_providers::ProviderAccount {
+                id: "gitlab:gitlab.com:oauth2".to_string(),
+                provider: gittd_providers::ProviderKind::GitLab,
+                base_url: "https://gitlab.com".to_string(),
+                username: "oauth2".to_string(),
+                display_name: None,
+                avatar_url: None,
+                email: None,
+                scopes: vec!["write_repository".to_string()],
+                auth_method: "oauth".to_string(),
+            },
+            label: "GitLab · gitlab.com".to_string(),
+            host: "gitlab.com".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            token: gittd_providers::SecretToken::new("glpat-dpapi-persisted-secret"),
+            username_for_git: "oauth2".to_string(),
+        });
+    }
+    state1.persist_accounts().await;
+    state1.save_token_to_os_store("gitlab:gitlab.com:oauth2", "glpat-dpapi-persisted-secret");
+    drop(state1);
+
+    // Simulate full app restart with locked Vault
+    let state2 = AppState::new(ServerMode::Web, data_dir, "test-session-token-2".to_string()).await;
+    let creds = state2
+        .resolve_askpass_credentials(Some("gitlab:gitlab.com:oauth2"), None)
+        .await;
+    assert_eq!(
+        creds,
+        Some((
+            "oauth2".to_string(),
+            "glpat-dpapi-persisted-secret".to_string()
+        ))
+    );
+    let by_url = state2
+        .resolve_askpass_credentials(None, Some("https://gitlab.com/team/repo.git"))
+        .await;
+    assert_eq!(
+        by_url,
+        Some((
+            "oauth2".to_string(),
+            "glpat-dpapi-persisted-secret".to_string()
+        ))
+    );
+
+    state2.delete_token_from_os_store("gitlab:gitlab.com:oauth2");
+}

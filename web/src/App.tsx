@@ -1434,7 +1434,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.6');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.7');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -1896,6 +1896,7 @@ export function App() {
           initialPath={repoModalState.initialPath}
           onClose={() => setRepoModalState({ open: false })}
           onRepoOpened={loadAllReposAndActive}
+          onAccountsChanged={refreshGlobal}
         />
       )}
 

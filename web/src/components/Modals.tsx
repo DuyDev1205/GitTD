@@ -62,6 +62,21 @@ function joinLocalPath(baseDir: string, folderName: string): string {
   return `${trimmed}${sep}${folderName}`;
 }
 
+function getPathBasename(fullPath: string): string {
+  const trimmed = fullPath.trim().replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? '';
+}
+
+function inferRepoNameFromUrl(rawUrl: string): string {
+  const cleaned = rawUrl.trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
+  if (!cleaned) return '';
+  const lastSegment = cleaned.split(/[/:]/).filter(Boolean).pop() ?? '';
+  const withoutGit = lastSegment.replace(/\.git$/i, '').trim();
+  if (!withoutGit || withoutGit === '.' || withoutGit === '..') return '';
+  return withoutGit.replace(/[<>:"/\\|?*]/g, '');
+}
+
 function extractHostFromGitUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
@@ -100,6 +115,7 @@ export function RepoManagerModal({
   initialPath,
   onClose,
   onRepoOpened,
+  onAccountsChanged,
 }: {
   accounts: ProviderAccount[];
   initialClone?: { url: string; accountId?: string; name?: string } | null;
@@ -107,6 +123,7 @@ export function RepoManagerModal({
   initialPath?: string;
   onClose: () => void;
   onRepoOpened: () => Promise<void>;
+  onAccountsChanged?: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<'open' | 'init' | 'clone'>(
     initialTab ?? (initialClone ? 'clone' : 'open'),
@@ -147,6 +164,11 @@ export function RepoManagerModal({
   const [loadingAccountRepos, setLoadingAccountRepos] = useState(false);
   const [accountRepoError, setAccountRepoError] = useState<string | null>(null);
   const [selectedRemoteRepo, setSelectedRemoteRepo] = useState<RemoteRepo | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectMessage, setReconnectMessage] = useState<string | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectSessionRef = useRef<string | null>(null);
+  const cloneDestEditedRef = useRef(Boolean(initialClone?.name));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -217,10 +239,103 @@ export function RepoManagerModal({
       } else if (target === 'cloneBase') {
         setCloneBaseDir(picked.path);
       } else {
-        setCloneDest(picked.path);
+        cloneDestEditedRef.current = true;
+        const inferred = inferRepoNameFromUrl(cloneUrl);
+        if (inferred && getPathBasename(picked.path).toLowerCase() !== inferred.toLowerCase()) {
+          setCloneDest(joinLocalPath(picked.path, inferred));
+        } else {
+          setCloneDest(picked.path);
+        }
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Native folder picker failed');
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (reconnectTimerRef.current !== null) {
+        window.clearInterval(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const stopReconnectPolling = () => {
+    if (reconnectTimerRef.current !== null) {
+      window.clearInterval(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectSessionRef.current = null;
+    setReconnecting(false);
+    setReconnectMessage(null);
+  };
+
+  const handleReconnectAccount = async (acc: ProviderAccount) => {
+    stopReconnectPolling();
+    setReconnecting(true);
+    setReconnectMessage(`Opening ${formatAccountDisplay(acc).providerName} browser sign-in...`);
+    setError(null);
+    try {
+      const start = await api.startBrowserOAuth({
+        kind: acc.kind,
+        base_url: acc.base_url || undefined,
+        label: acc.label || undefined,
+        force_reauth: true,
+      });
+
+      if (start.status === 'authorized') {
+        await onAccountsChanged?.();
+        const nextAccId = start.account?.id ?? acc.id;
+        if (nextAccId !== acc.id) {
+          setCloneSource(nextAccId);
+        }
+        setAccountRepoError(null);
+        stopReconnectPolling();
+        void fetchAccountRepos(nextAccId, accountRepoSearch);
+        return;
+      }
+
+      if (start.status === 'error' || start.status === 'cancelled') {
+        throw new Error(start.error || start.message || 'Browser sign-in failed');
+      }
+
+      reconnectSessionRef.current = start.session_id;
+      setReconnectMessage(
+        start.message || `Waiting for ${formatAccountDisplay(acc).providerName} browser sign-in...`,
+      );
+
+      reconnectTimerRef.current = window.setInterval(async () => {
+        if (!reconnectSessionRef.current) return;
+        try {
+          const st = await api.pollBrowserOAuth(reconnectSessionRef.current);
+          if (st.status === 'pending') {
+            if (st.message) setReconnectMessage(st.message);
+            return;
+          }
+          if (st.status === 'authorized') {
+            stopReconnectPolling();
+            await onAccountsChanged?.();
+            const nextAccId = st.account?.id ?? acc.id;
+            if (nextAccId !== acc.id) {
+              setCloneSource(nextAccId);
+            }
+            setAccountRepoError(null);
+            void fetchAccountRepos(nextAccId, accountRepoSearch);
+            return;
+          }
+          stopReconnectPolling();
+          setAccountRepoError(st.error || st.message || 'Browser sign-in was cancelled or failed.');
+        } catch (pollErr) {
+          stopReconnectPolling();
+          setAccountRepoError(
+            pollErr instanceof Error ? pollErr.message : 'Failed to poll browser sign-in status',
+          );
+        }
+      }, 1000);
+    } catch (e) {
+      stopReconnectPolling();
+      setAccountRepoError(e instanceof Error ? e.message : 'Failed to start browser sign-in');
     }
   };
 
@@ -263,13 +378,34 @@ export function RepoManagerModal({
     destination: string;
     accountId?: string;
     depth?: number;
+    autoAppendRepoName?: boolean;
   }) => {
     setBusy(true);
     setError(null);
     try {
+      let finalDestination = opts.destination.trim();
+      if (opts.autoAppendRepoName) {
+        const inferred = inferRepoNameFromUrl(opts.url);
+        if (inferred) {
+          try {
+            const existing = await api.browseFs(finalDestination);
+            if (
+              existing.entries.length > 0 ||
+              existing.is_current_git_repo ||
+              getPathBasename(finalDestination).toLowerCase() !== inferred.toLowerCase()
+            ) {
+              finalDestination = joinLocalPath(finalDestination, inferred);
+              setCloneDest(finalDestination);
+            }
+          } catch {
+            // Destination folder does not exist yet — clone directly into it.
+          }
+        }
+      }
+
       await api.cloneRepo({
         url: opts.url.trim(),
-        destination: opts.destination.trim(),
+        destination: finalDestination,
         account_id: opts.accountId || undefined,
         depth: opts.depth,
       });
@@ -711,6 +847,20 @@ export function RepoManagerModal({
                       <div className="flex items-center gap-2 flex-wrap pt-1">
                         <button
                           type="button"
+                          data-testid="clone-reconnect-btn"
+                          disabled={reconnecting}
+                          onClick={() => void handleReconnectAccount(selectedSourceAccount)}
+                          className="px-3 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-55 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${reconnecting ? 'animate-spin' : ''}`}
+                          />
+                          {reconnecting
+                            ? 'Waiting for Browser Sign-In...'
+                            : `Reconnect ${formatAccountDisplay(selectedSourceAccount).providerName} (Browser OAuth)`}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => {
                             manualAuthChoiceRef.current = true;
                             setCloneAccount(selectedSourceAccount.id);
@@ -734,6 +884,11 @@ export function RepoManagerModal({
                           Page →
                         </button>
                       </div>
+                      {reconnectMessage && (
+                        <div className="text-[11px] text-emerald-300 font-medium pt-0.5">
+                          {reconnectMessage}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="rounded-lg bg-canvas border border-subtle max-h-60 overflow-y-auto divide-y divide-subtle">
@@ -859,6 +1014,13 @@ export function RepoManagerModal({
                         const matched = matchAccountForUrl(nextUrl, accounts);
                         setCloneAccount(matched?.id ?? '');
                       }
+                      if (!cloneDestEditedRef.current) {
+                        const base = cloneBaseDir || browseData?.current || '';
+                        const inferred = inferRepoNameFromUrl(nextUrl);
+                        if (base && inferred) {
+                          setCloneDest(joinLocalPath(base, inferred));
+                        }
+                      }
                     }}
                     placeholder="https://github.com/owner/repo.git"
                     className="w-full px-3 py-1.5 rounded-md bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-xs font-mono text-primary"
@@ -867,7 +1029,10 @@ export function RepoManagerModal({
                     <input
                       type="text"
                       value={cloneDest}
-                      onChange={(e) => setCloneDest(e.target.value)}
+                      onChange={(e) => {
+                        cloneDestEditedRef.current = true;
+                        setCloneDest(e.target.value);
+                      }}
                       placeholder="Destination local directory"
                       className="flex-1 px-3 py-1.5 rounded-md bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-xs font-mono text-primary"
                     />
@@ -908,6 +1073,7 @@ export function RepoManagerModal({
                         destination: cloneDest,
                         accountId: cloneAccount || undefined,
                         depth: cloneDepth ? Number(cloneDepth) : undefined,
+                        autoAppendRepoName: true,
                       })
                     }
                     className="w-full py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"

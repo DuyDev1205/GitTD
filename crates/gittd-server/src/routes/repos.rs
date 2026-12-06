@@ -112,12 +112,12 @@ pub async fn clone_repo_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CloneRepoRequest>,
 ) -> Result<Json<ReposResponseDto>, ApiError> {
-    let secret = state
-        .resolve_askpass_secret(req.account_id.as_deref(), Some(&req.url))
+    let creds = state
+        .resolve_askpass_credentials(req.account_id.as_deref(), Some(&req.url))
         .await;
 
-    let askpass = match secret.as_deref() {
-        Some(sec) => Some(EphemeralAskpass::new(sec)?),
+    let askpass = match creds {
+        Some((user, sec)) => Some(EphemeralAskpass::with_username(&user, &sec)?),
         None => None,
     };
     let askpass_env = askpass

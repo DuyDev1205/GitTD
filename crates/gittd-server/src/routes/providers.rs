@@ -22,8 +22,10 @@ use crate::dto::{DeviceCodePollDto, ProviderAccountDto};
 use crate::error::ApiError;
 use crate::routes::{spawn_external_browser, validate_external_https_url};
 use crate::state::{
-    format_default_account_label, generate_session_token, provider_host_from_base, AppState,
-    OAuthSessionRecord, PkcePending, StoredAccount,
+    format_default_account_label, generate_session_token, parse_git_credential_output,
+    provider_host_from_base, run_git_credential_fill_with_timeout,
+    run_local_cred_command_with_timeout, AccountTokenLookup, AppState, OAuthSessionRecord,
+    PkcePending, StoredAccount,
 };
 
 #[derive(Debug, Serialize)]
@@ -160,6 +162,7 @@ async fn save_connected_account(
         username_for_git,
     };
     let dto = ProviderAccountDto::from(&stored);
+    state.save_token_to_os_store(&dto.id, &token);
     state.try_save_token_to_vault(&dto.id, &token).await;
 
     {
@@ -179,18 +182,15 @@ async fn save_connected_account(
 }
 
 async fn get_account(state: &AppState, account_id: &str) -> Result<StoredAccount, ApiError> {
-    let accounts = state.accounts.lock().await;
-    let acc = accounts
-        .iter()
-        .find(|a| a.metadata.id == account_id)
-        .cloned()
-        .ok_or_else(|| ApiError::not_found(format!("provider account '{account_id}' not found")))?;
-    if acc.token.expose().is_empty() {
-        return Err(ApiError::unauthorized(
-            "account token is locked in vault or unavailable; unlock vault or reconnect account",
-        ));
+    match state.ensure_account_token(account_id).await {
+        AccountTokenLookup::Ready(acc) => Ok(*acc),
+        AccountTokenLookup::NotFound => Err(ApiError::not_found(format!(
+            "provider account '{account_id}' not found"
+        ))),
+        AccountTokenLookup::Unavailable => Err(ApiError::unauthorized(
+            "account token is unavailable; reconnect account",
+        )),
     }
-    Ok(acc)
 }
 
 pub async fn list_accounts_handler(State(state): State<Arc<AppState>>) -> Json<AccountsListDto> {
@@ -401,6 +401,7 @@ pub async fn disconnect_account_handler(
             let _ = vault.delete_secret(&format!("provider:{id}"));
         }
     }
+    state.delete_token_from_os_store(&id);
     state.persist_accounts().await;
     state.record_audit("provider.disconnect", "user", &id, "success", "Disconnected account");
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -871,75 +872,11 @@ fn resolve_target_host_and_base(
 }
 
 async fn run_local_cred_command(program: &str, args: &[&str]) -> Option<String> {
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    crate::hide_tokio_console_window(&mut cmd);
-
-    let out = tokio::time::timeout(Duration::from_secs(5), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if val.is_empty() {
-        None
-    } else {
-        Some(val)
-    }
-}
-
-pub fn parse_git_credential_output(stdout: &str) -> (Option<String>, Option<String>) {
-    let mut username = None;
-    let mut password = None;
-    for line in stdout.lines() {
-        let trimmed = line.trim_end_matches('\r');
-        if let Some(u) = trimmed.strip_prefix("username=") {
-            if !u.trim().is_empty() {
-                username = Some(u.trim().to_string());
-            }
-        } else if let Some(p) = trimmed.strip_prefix("password=") {
-            if !p.trim().is_empty() {
-                password = Some(p.trim().to_string());
-            }
-        }
-    }
-    (username, password)
+    run_local_cred_command_with_timeout(program, args, 5).await
 }
 
 async fn run_git_credential_fill(host: &str) -> Option<(Option<String>, String)> {
-    let mut cmd = tokio::process::Command::new("git");
-    cmd.args(["credential", "fill"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    crate::hide_tokio_console_window(&mut cmd);
-
-    let mut child = cmd.spawn().ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let payload = format!("protocol=https\nhost={host}\n\n");
-        let _ = stdin.write_all(payload.as_bytes()).await;
-        drop(stdin);
-    }
-
-    let out = match tokio::time::timeout(Duration::from_secs(5), child.wait_with_output()).await {
-        Ok(Ok(o)) => o,
-        _ => return None,
-    };
-    if !out.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let (username, password) = parse_git_credential_output(&stdout);
-    password.map(|pw| (username, pw))
+    run_git_credential_fill_with_timeout(host, 5).await
 }
 
 async fn check_cli_available(program: &str, args: &[&str]) -> bool {
