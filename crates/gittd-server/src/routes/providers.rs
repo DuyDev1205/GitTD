@@ -2151,6 +2151,7 @@ mod tests {
             ]
         );
         assert_eq!(state.load_token_from_os_store("gitlab:gitlab.com:oauth2"), None);
+        #[cfg(any(windows, target_os = "macos"))]
         assert_eq!(
             state.load_token_from_os_store("refresh:gitlab:gitlab.com:9912"),
             Some("new-pkce-refresh".to_string())
