@@ -513,6 +513,44 @@ mod tests {
         assert!(!verify_authorization_header(token, None));
     }
 
+    fn run_askpass_test_cmd(askpass: &EphemeralAskpass, prompt: Option<&str>) -> String {
+        for attempt in 0..20 {
+            let mut cmd = if cfg!(windows) {
+                let mut c = Command::new("cmd.exe");
+                c.arg("/C").arg(askpass.script_path());
+                if let Some(p) = prompt {
+                    c.arg(p);
+                }
+                c
+            } else {
+                let mut c = Command::new(askpass.script_path());
+                if let Some(p) = prompt {
+                    c.arg(p);
+                }
+                c
+            };
+            crate::hide_console_window(&mut cmd);
+            cmd.envs(askpass.env_vars());
+            match cmd.output() {
+                Ok(out) => {
+                    assert!(out.status.success());
+                    return String::from_utf8_lossy(&out.stdout)
+                        .trim_end_matches(&['\r', '\n'][..])
+                        .to_string();
+                }
+                Err(err)
+                    if (err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        || err.raw_os_error() == Some(26))
+                        && attempt < 19 =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => panic!("failed to execute askpass script: {err}"),
+            }
+        }
+        unreachable!()
+    }
+
     #[test]
     fn ephemeral_askpass_executes_and_cleans_up_on_drop() {
         let secret = "ghp_askpass&Test!Token%123";
@@ -524,19 +562,8 @@ mod tests {
             assert!(format!("{askpass:?}").contains("[REDACTED]"));
             assert!(!format!("{askpass:?}").contains(secret));
 
-            let mut cmd = if cfg!(windows) {
-                let mut c = Command::new("cmd.exe");
-                c.arg("/C").arg(&path_copy);
-                c
-            } else {
-                Command::new(&path_copy)
-            };
-            crate::hide_console_window(&mut cmd);
-            cmd.envs(askpass.env_vars());
-            let out = cmd.output().unwrap();
-            assert!(out.status.success());
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            assert_eq!(stdout.trim_end_matches(&['\r', '\n'][..]), secret);
+            let stdout = run_askpass_test_cmd(&askpass, None);
+            assert_eq!(stdout, secret);
         }
         assert!(
             !path_copy.exists(),
@@ -546,43 +573,30 @@ mod tests {
 
     #[test]
     fn ephemeral_askpass_handles_username_and_password_prompts() {
-        let run_prompt = |askpass: &EphemeralAskpass, prompt: &str| -> String {
-            let mut cmd = if cfg!(windows) {
-                let mut c = Command::new("cmd.exe");
-                c.arg("/C").arg(askpass.script_path()).arg(prompt);
-                c
-            } else {
-                let mut c = Command::new(askpass.script_path());
-                c.arg(prompt);
-                c
-            };
-            crate::hide_console_window(&mut cmd);
-            cmd.envs(askpass.env_vars());
-            let out = cmd.output().unwrap();
-            assert!(out.status.success());
-            String::from_utf8_lossy(&out.stdout)
-                .trim_end_matches(&['\r', '\n'][..])
-                .to_string()
-        };
-
         let secret = concat!("glpat-", "Askpass&Test!", "Token%99");
         let default_askpass = EphemeralAskpass::new(secret).unwrap();
         assert_eq!(
-            run_prompt(&default_askpass, "Username for 'https://gitlab.com':"),
+            run_askpass_test_cmd(&default_askpass, Some("Username for 'https://gitlab.com':")),
             "oauth2"
         );
         assert_eq!(
-            run_prompt(&default_askpass, "Password for 'https://oauth2@gitlab.com':"),
+            run_askpass_test_cmd(
+                &default_askpass,
+                Some("Password for 'https://oauth2@gitlab.com':")
+            ),
             secret
         );
 
         let custom_askpass = EphemeralAskpass::with_username("DuyDev1205", secret).unwrap();
         assert_eq!(
-            run_prompt(&custom_askpass, "username for 'https://github.com':"),
+            run_askpass_test_cmd(&custom_askpass, Some("username for 'https://github.com':")),
             "DuyDev1205"
         );
         assert_eq!(
-            run_prompt(&custom_askpass, "Password for 'https://DuyDev1205@github.com':"),
+            run_askpass_test_cmd(
+                &custom_askpass,
+                Some("Password for 'https://DuyDev1205@github.com':")
+            ),
             secret
         );
 
