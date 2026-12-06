@@ -52,14 +52,14 @@ See [SECURITY.md](SECURITY.md) for the complete threat model and control details
 
 ## Running Git TD
 
-### 1. Windows Standalone Executable (`Git-TD-v0.4.1-windows-x64.exe`)
-Download `Git-TD-v0.4.1-windows-x64.exe` (or the NSIS installer `Git-TD-v0.4.1-windows-x64-setup.exe`) from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page:
-- **Desktop Mode (Default)**: Double-click or run `.\Git-TD-v0.4.1-windows-x64.exe` — binds `127.0.0.1:0` with a fresh 256-bit token and opens a chromeless desktop window (`1440x900`).
-- **Web Server Mode**: `.\Git-TD-v0.4.1-windows-x64.exe --web --port 3141`
-- **Headless / CI Mode**: `.\Git-TD-v0.4.1-windows-x64.exe --web --port 3141 --no-open`
+### 1. Windows Standalone Executable (`Git-TD-v0.4.2-windows-x64.exe`)
+Download `Git-TD-v0.4.2-windows-x64.exe` (or the NSIS installer `Git-TD-v0.4.2-windows-x64-setup.exe`) from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page:
+- **Desktop Mode (Default)**: Double-click or run `.\Git-TD-v0.4.2-windows-x64.exe` — binds `127.0.0.1:0` with a fresh 256-bit token and opens a chromeless desktop window (`1440x900`).
+- **Web Server Mode**: `.\Git-TD-v0.4.2-windows-x64.exe --web --port 3141`
+- **Headless / CI Mode**: `.\Git-TD-v0.4.2-windows-x64.exe --web --port 3141 --no-open`
 
-### 2. Live Web App & Static Web Bundle (`gittd-web-v0.4.1.zip`)
-Launch the hosted Web Edition directly at **[https://duydev1205.github.io/GitTD/](https://duydev1205.github.io/GitTD/)**, or extract `gittd-web-v0.4.1.zip` and serve via any static file server. Without a local Rust backend, Git TD automatically launches in **Web Mode** with an interactive multi-branch **Demo Repository** (including Secret Guard, Conflict Resolver, & Push-Behind Pull-Before-Push demos) plus browser-side GitHub/GitLab API connections.
+### 2. Live Web App & Static Web Bundle (`gittd-web-v0.4.2.zip`)
+Launch the hosted Web Edition directly at **[https://duydev1205.github.io/GitTD/](https://duydev1205.github.io/GitTD/)**, or extract `gittd-web-v0.4.2.zip` and serve via any static file server. Without a local Rust backend, Git TD automatically launches in **Web Mode** with an interactive multi-branch **Demo Repository** (including Secret Guard, Conflict Resolver, & Push-Behind Pull-Before-Push demos) plus browser-side GitHub/GitLab API connections.
 
 ### 3. macOS Universal `.dmg` (Apple Silicon + Intel)
 Build locally on macOS or download from GitHub Actions Release artifacts (`universal-apple-darwin`). See build instructions below.

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -39,6 +39,7 @@ import { DiffStatBar, FileStatusIcon } from './DiffStatBar';
 interface RightInspectorProps {
   width: number;
   mode: 'wip' | 'commit';
+  selectedSha?: string | null;
   status: StatusResponse | null;
   commitDetail: CommitDetailResponse | null;
   secretFindings: SecretFinding[];
@@ -105,9 +106,10 @@ function buildFileTree(files: CommitFileChange[]): FileTreeNode[] {
   return root;
 }
 
-export function RightInspector({
+export const RightInspector = memo(function RightInspector({
   width,
   mode,
+  selectedSha,
   status,
   commitDetail,
   secretFindings,
@@ -167,6 +169,38 @@ export function RightInspector({
       setCommitting(false);
     }
   };
+
+  if (mode === 'commit' && selectedSha && (!commitDetail || commitDetail.commit.sha !== selectedSha)) {
+    return (
+      <aside
+        style={{ width }}
+        className="bg-panel border-l border-subtle flex flex-col shrink-0 overflow-hidden"
+      >
+        <div className="h-10 px-3.5 border-b border-subtle flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-1.5 text-xs font-mono">
+            <GitCommitHorizontal className="w-3.5 h-3.5 text-muted" />
+            <span className="text-muted">commit</span>
+            <span className="font-medium text-primary">{selectedSha.slice(0, 7)}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onSwitchToWip}
+            className="text-[11px] px-2 py-0.5 rounded-md bg-card border border-subtle hover:border-strong text-secondary hover:text-primary cursor-pointer"
+          >
+            View WIP
+          </button>
+        </div>
+        <div className="flex-1 p-4 space-y-3 text-xs text-muted">
+          <div className="h-4 w-3/4 rounded bg-card animate-pulse" />
+          <div className="h-3 w-1/2 rounded bg-card animate-pulse" />
+          <div className="pt-3 border-t border-subtle space-y-2">
+            <div className="h-3 w-2/3 rounded bg-card animate-pulse" />
+            <div className="h-3 w-5/6 rounded bg-card animate-pulse" />
+          </div>
+        </div>
+      </aside>
+    );
+  }
 
   if (mode === 'commit' && commitDetail) {
     const { commit, files, raw_gpg_output } = commitDetail;
@@ -646,7 +680,7 @@ export function RightInspector({
       </div>
     </aside>
   );
-}
+});
 
 function CommitFileTreeNode({
   node,

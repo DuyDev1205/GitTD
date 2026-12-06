@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -8,7 +8,6 @@ import {
   ChevronDown,
   Command,
   Crosshair,
-  Download,
   GitBranch,
   HelpCircle,
   History,
@@ -36,7 +35,6 @@ import type {
   RepoSummary,
   SecurityStatusResponse,
   ThemeName,
-  UpdateCheckResponse,
 } from '../types/api';
 import { GitTdLogo } from './Logo';
 
@@ -66,7 +64,6 @@ interface TopBarProps {
   accounts: ProviderAccount[];
   securityStatus: SecurityStatusResponse | null;
   secretFindingsCount: number;
-  updateInfo: UpdateCheckResponse | null;
   showSidebar: boolean;
   showInspector: boolean;
   onToggleSidebar: () => void;
@@ -93,7 +90,6 @@ interface TopBarProps {
   onOpenIntegrations: () => void;
   onOpenSecurity: () => void;
   onOpenReflog: () => void;
-  onOpenUpdates: () => void;
   onCycleTheme: () => void;
   onToggleDemoMode: () => void;
 }
@@ -104,7 +100,7 @@ const THEME_LABELS: Record<ThemeName, string> = {
   'studio-light': 'Studio Light',
 };
 
-export function TopBar({
+export const TopBar = memo(function TopBar({
   mode,
   serverAvailable,
   repos,
@@ -119,7 +115,6 @@ export function TopBar({
   accounts,
   securityStatus,
   secretFindingsCount,
-  updateInfo,
   showSidebar,
   showInspector,
   onToggleSidebar,
@@ -146,7 +141,6 @@ export function TopBar({
   onOpenIntegrations,
   onOpenSecurity,
   onOpenReflog,
-  onOpenUpdates,
   onCycleTheme,
   onToggleDemoMode,
 }: TopBarProps) {
@@ -209,10 +203,6 @@ export function TopBar({
       desc: 'Replay local commits on top (--rebase)',
     },
   ];
-
-  const appVersion =
-    updateInfo?.current_version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0');
 
   const isBranchFocused = !!headBranch && branchFilter === headBranch;
 
@@ -347,23 +337,6 @@ export function TopBar({
             <span className="hidden xl:inline">Security</span>
             {secretFindingsCount > 0 && (
               <span className="font-mono text-[11px]">({secretFindingsCount})</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenUpdates}
-            title={
-              updateInfo?.update_available
-                ? `Update available: v${updateInfo.latest_version}`
-                : `Git TD v${appVersion} — Check for updates`
-            }
-            className="h-7 px-2 rounded-md hover:bg-hover flex items-center gap-1.5 text-xs text-secondary hover:text-primary transition cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline font-medium">Updates</span>
-            {updateInfo?.update_available && (
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
             )}
           </button>
 
@@ -797,7 +770,7 @@ export function TopBar({
       )}
     </header>
   );
-}
+});
 
 function LabeledActionBtn({
   icon,

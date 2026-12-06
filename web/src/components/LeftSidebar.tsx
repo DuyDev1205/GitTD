@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   Box,
@@ -42,7 +42,7 @@ interface LeftSidebarProps {
   onOpenIntegrations: () => void;
 }
 
-export function LeftSidebar({
+export const LeftSidebar = memo(function LeftSidebar({
   width,
   repoPath,
   refs,
@@ -524,7 +524,7 @@ export function LeftSidebar({
       </button>
     </aside>
   );
-}
+});
 
 function SectionHeader({
   title,

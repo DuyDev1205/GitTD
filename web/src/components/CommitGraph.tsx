@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
   Crosshair,
@@ -74,7 +74,23 @@ const LANE_WIDTH = 17;
 const GRAPH_PAD_X = 16;
 const REF_COL_WIDTH = 152;
 
-export function CommitGraph({
+interface PrecomputedEdge {
+  key: string;
+  fromSha: string;
+  d: string;
+  stroke: string;
+}
+
+interface PrecomputedNode {
+  sha: string;
+  cx: number;
+  cy: number;
+  color: string;
+  isMerge: boolean;
+  initials: string;
+}
+
+export const CommitGraph = memo(function CommitGraph({
   graph,
   status,
   selectedSha,
@@ -168,11 +184,104 @@ export function CommitGraph({
     return map;
   }, [nodes, rowOffset]);
 
-  const headRowInfo = graph?.head_sha
-    ? shaToRow.get(graph.head_sha)
-    : nodes[0]
-      ? { row: rowOffset, lane: nodes[0].lane, color: nodes[0].color_index }
-      : undefined;
+  const headRowInfo = useMemo(
+    () =>
+      graph?.head_sha
+        ? shaToRow.get(graph.head_sha)
+        : nodes[0]
+          ? { row: rowOffset, lane: nodes[0].lane, color: nodes[0].color_index }
+          : undefined,
+    [graph?.head_sha, shaToRow, nodes, rowOffset],
+  );
+
+  // Precompute all SVG paths and node coordinates ONLY when graph layout changes (never on hover or click)
+  const precomputedGraph = useMemo(() => {
+    const edges: PrecomputedEdge[] = [];
+    const edgesBySource = new Map<string, PrecomputedEdge[]>();
+    const nodePositions: PrecomputedNode[] = [];
+    const nodeBySha = new Map<string, PrecomputedNode>();
+
+    for (let idx = 0; idx < nodes.length; idx++) {
+      const node = nodes[idx];
+      const fromRow = idx + rowOffset;
+      const x1 = GRAPH_PAD_X + node.lane * LANE_WIDTH;
+      const y1 = fromRow * rowHeight + rowHeight / 2;
+      const color = railColor(node.color_index);
+
+      const pos: PrecomputedNode = {
+        sha: node.sha,
+        cx: x1,
+        cy: y1,
+        color,
+        isMerge: node.parents.length > 1,
+        initials: getInitials(node.author_name),
+      };
+      nodePositions.push(pos);
+      nodeBySha.set(node.sha, pos);
+
+      const edgesToRender =
+        node.edges && node.edges.length > 0
+          ? node.edges.map((edge) => ({
+              toSha: edge.to_sha,
+              colorIdx: edge.color_index,
+              edgeType: edge.edge_type as EdgeType,
+            }))
+          : node.parents.map((parentSha, pIdx) => {
+              const target = shaToRow.get(parentSha);
+              return {
+                toSha: parentSha,
+                colorIdx: pIdx === 0 ? node.color_index : (target?.color ?? node.color_index),
+                edgeType: (pIdx > 0 ? 'merge' : 'straight') as EdgeType,
+              };
+            });
+
+      const nodeEdges: PrecomputedEdge[] = [];
+      for (let eIdx = 0; eIdx < edgesToRender.length; eIdx++) {
+        const edge = edgesToRender[eIdx];
+        const target = shaToRow.get(edge.toSha);
+        if (!target) continue;
+        const x2 = GRAPH_PAD_X + target.lane * LANE_WIDTH;
+        const y2 = target.row * rowHeight + rowHeight / 2;
+        const preEdge: PrecomputedEdge = {
+          key: `${node.sha}-${edge.toSha}-${eIdx}`,
+          fromSha: node.sha,
+          d: metroEdgePath(x1, y1, x2, y2, edge.edgeType, rowHeight),
+          stroke: railColor(edge.colorIdx),
+        };
+        edges.push(preEdge);
+        nodeEdges.push(preEdge);
+      }
+      if (nodeEdges.length > 0) {
+        edgesBySource.set(node.sha, nodeEdges);
+      }
+    }
+
+    return { edges, edgesBySource, nodePositions, nodeBySha };
+  }, [nodes, rowHeight, rowOffset, shaToRow]);
+
+  const handleRowHoverEnter = useCallback((sha: string) => {
+    setHoveredSha(sha);
+  }, []);
+
+  const handleRowHoverLeave = useCallback((sha: string) => {
+    setHoveredSha((curr) => (curr === sha ? null : curr));
+  }, []);
+
+  const handleRowContextMenu = useCallback(
+    (e: React.MouseEvent, node: CommitNode) => {
+      e.preventDefault();
+      onSelectCommit(node.sha);
+      setContextMenu({ x: e.clientX, y: e.clientY, node });
+    },
+    [onSelectCommit],
+  );
+
+  const selectedPos =
+    inspectorMode === 'commit' && selectedSha
+      ? precomputedGraph.nodeBySha.get(selectedSha) ?? null
+      : null;
+  const hoveredPos = hoveredSha ? precomputedGraph.nodeBySha.get(hoveredSha) ?? null : null;
+  const hoveredEdges = hoveredSha ? precomputedGraph.edgesBySource.get(hoveredSha) ?? null : null;
 
   const headBranch = graph?.head_branch ?? status?.branch ?? null;
   const isBranchFocused = !!headBranch && branchFilter === headBranch;
@@ -419,217 +528,65 @@ export function CommitGraph({
               style={{ left: svgLeftOffset }}
               className="absolute top-0 pointer-events-none z-10"
             >
-              {/* WIP -> HEAD flowing dashed connector */}
-              {showWipRow && headRowInfo && (
-                <>
-                  <path
-                    d={metroEdgePath(
-                      GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
-                      rowHeight / 2,
-                      GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
-                      headRowInfo.row * rowHeight + rowHeight / 2,
-                      'straight',
-                      rowHeight,
-                    )}
-                    fill="none"
-                    stroke="var(--bg-canvas)"
-                    strokeWidth={4.5}
-                  />
-                  <path
-                    d={metroEdgePath(
-                      GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
-                      rowHeight / 2,
-                      GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
-                      headRowInfo.row * rowHeight + rowHeight / 2,
-                      'straight',
-                      rowHeight,
-                    )}
-                    fill="none"
-                    stroke="#fbbf24"
-                    strokeWidth={2}
-                    strokeDasharray="5 4"
-                    className={prefs.animations ? 'animate-dash-flow' : undefined}
-                    opacity={0.9}
-                  />
-                </>
-              )}
+              <StaticMetroGraphLayer
+                edges={precomputedGraph.edges}
+                nodePositions={precomputedGraph.nodePositions}
+                showWipRow={showWipRow}
+                headRowInfo={headRowInfo}
+                headSha={graph?.head_sha ?? null}
+                rowHeight={rowHeight}
+                animations={prefs.animations}
+                avatarNodes={prefs.avatarNodes}
+              />
 
-              {/* Metro-Rail Edges with 5px Canvas Halo Under-Stroke */}
-              {nodes.map((node, idx) => {
-                const fromRow = idx + rowOffset;
-                const x1 = GRAPH_PAD_X + node.lane * LANE_WIDTH;
-                const y1 = fromRow * rowHeight + rowHeight / 2;
-                const isSourceHovered = hoveredSha === node.sha;
-                const dimUnrelated = prefs.animations && hoveredSha !== null && !isSourceHovered;
-
-                const edgesToRender =
-                  node.edges && node.edges.length > 0
-                    ? node.edges.map((edge) => ({
-                        toSha: edge.to_sha,
-                        colorIdx: edge.color_index,
-                        edgeType: edge.edge_type as EdgeType,
-                      }))
-                    : node.parents.map((parentSha, pIdx) => {
-                        const target = shaToRow.get(parentSha);
-                        return {
-                          toSha: parentSha,
-                          colorIdx: pIdx === 0 ? node.color_index : (target?.color ?? node.color_index),
-                          edgeType: (pIdx > 0 ? 'merge' : 'straight') as EdgeType,
-                        };
-                      });
-
-                return edgesToRender.map((edge, eIdx) => {
-                  const target = shaToRow.get(edge.toSha);
-                  if (!target) return null;
-                  const x2 = GRAPH_PAD_X + target.lane * LANE_WIDTH;
-                  const y2 = target.row * rowHeight + rowHeight / 2;
-                  const d = metroEdgePath(x1, y1, x2, y2, edge.edgeType, rowHeight);
-                  const stroke = railColor(edge.colorIdx);
-
-                  return (
-                    <g key={`${node.sha}-${edge.toSha}-${eIdx}`}>
-                      {/* Depth Halo separating crossing rails */}
-                      <path
-                        d={d}
-                        fill="none"
-                        stroke="var(--bg-canvas)"
-                        strokeWidth={5}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                      <path
-                        d={d}
-                        fill="none"
-                        stroke={stroke}
-                        strokeWidth={isSourceHovered && prefs.animations ? 2.8 : 2.2}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        opacity={dimUnrelated ? 0.42 : 0.92}
-                        className={prefs.animations ? 'rail-edge-smooth' : undefined}
-                      />
-                    </g>
-                  );
-                });
-              })}
-
-              {/* WIP Node */}
-              {showWipRow && (
-                <g>
+              {/* Tiny Selected + Hovered Overlay (updates 1-4 elements instead of 600 paths) */}
+              <g>
+                {selectedPos && (
                   <circle
-                    cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
-                    cy={rowHeight / 2}
-                    r={7.5}
-                    fill="#fbbf24"
-                    className={prefs.animations ? 'animate-head-breathe' : undefined}
-                    opacity={0.22}
+                    cx={selectedPos.cx}
+                    cy={selectedPos.cy}
+                    r={prefs.avatarNodes ? 10.5 : 8.5}
+                    fill={selectedPos.color}
+                    opacity={0.24}
                   />
-                  <circle
-                    cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
-                    cy={rowHeight / 2}
-                    r={4.5}
-                    fill="var(--bg-canvas)"
-                    stroke="#fbbf24"
-                    strokeWidth={2}
-                    strokeDasharray="3 2"
-                  />
-                </g>
-              )}
+                )}
 
-              {/* Commit Nodes (with optional Avatar Nodes, Merge Double-Rings & HEAD breathing) */}
-              {nodes.map((node, idx) => {
-                const cx = GRAPH_PAD_X + node.lane * LANE_WIDTH;
-                const cy = (idx + rowOffset) * rowHeight + rowHeight / 2;
-                const color = railColor(node.color_index);
-                const isSelected = inspectorMode === 'commit' && selectedSha === node.sha;
-                const isHead = node.sha === graph?.head_sha;
-                const isMerge = node.parents.length > 1;
-                const isHovered = hoveredSha === node.sha;
+                {hoveredEdges &&
+                  hoveredEdges.map((edge) => (
+                    <path
+                      key={`hov-${edge.key}`}
+                      d={edge.d}
+                      fill="none"
+                      stroke={edge.stroke}
+                      strokeWidth={3.1}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      opacity={1}
+                    />
+                  ))}
 
-                if (prefs.avatarNodes) {
-                  return (
-                    <g
-                      key={node.sha}
-                      style={{
-                        transform: isHovered && prefs.animations ? 'scale(1.15)' : 'scale(1)',
-                      }}
-                      className={prefs.animations ? 'rail-node-smooth' : undefined}
-                    >
-                      {(isHead || isSelected) && (
-                        <circle
-                          cx={cx}
-                          cy={cy}
-                          r={10.5}
-                          fill={color}
-                          className={isHead && prefs.animations ? 'animate-head-breathe' : undefined}
-                          opacity={0.25}
-                        />
-                      )}
+                {hoveredPos && (
+                  <>
+                    <circle
+                      cx={hoveredPos.cx}
+                      cy={hoveredPos.cy}
+                      r={prefs.avatarNodes ? 11 : 7.5}
+                      fill={hoveredPos.color}
+                      opacity={0.22}
+                    />
+                    {!prefs.avatarNodes && (
                       <circle
-                        cx={cx}
-                        cy={cy}
-                        r={8}
-                        fill="var(--bg-card)"
-                        stroke={color}
-                        strokeWidth={1.8}
-                      />
-                      <text
-                        x={cx}
-                        y={cy + 3}
-                        textAnchor="middle"
-                        fontSize="7.5"
-                        fontWeight="700"
-                        fill={color}
-                        fontFamily="var(--font-sans)"
-                      >
-                        {getInitials(node.author_name)}
-                      </text>
-                    </g>
-                  );
-                }
-
-                return (
-                  <g
-                    key={node.sha}
-                    style={{
-                      transform: isHovered && prefs.animations ? 'scale(1.22)' : 'scale(1)',
-                    }}
-                    className={prefs.animations ? 'rail-node-smooth' : undefined}
-                  >
-                    {(isHead || isSelected) && (
-                      <circle
-                        cx={cx}
-                        cy={cy}
-                        r={8.5}
-                        fill={color}
-                        className={isHead && prefs.animations ? 'animate-head-breathe' : undefined}
-                        opacity={0.22}
+                        cx={hoveredPos.cx}
+                        cy={hoveredPos.cy}
+                        r={hoveredPos.isMerge ? 6.2 : 5.1}
+                        fill={hoveredPos.isMerge ? 'var(--bg-canvas)' : hoveredPos.color}
+                        stroke={hoveredPos.isMerge ? hoveredPos.color : 'var(--bg-canvas)'}
+                        strokeWidth={hoveredPos.isMerge ? 2.4 : 1.6}
                       />
                     )}
-                    {isMerge ? (
-                      <>
-                        <circle
-                          cx={cx}
-                          cy={cy}
-                          r={5.5}
-                          fill="var(--bg-canvas)"
-                          stroke={color}
-                          strokeWidth={2.2}
-                        />
-                        <circle cx={cx} cy={cy} r={2.3} fill={color} />
-                      </>
-                    ) : (
-                      <circle
-                        cx={cx}
-                        cy={cy}
-                        r={4.2}
-                        fill={color}
-                        stroke="var(--bg-canvas)"
-                        strokeWidth={1.6}
-                      />
-                    )}
-                  </g>
-                );
-              })}
+                  </>
+                )}
+              </g>
             </svg>
           )}
 
@@ -686,140 +643,27 @@ export function CommitGraph({
               </div>
             )}
 
-            {nodes.map((node) => {
-              const isSelected = inspectorMode === 'commit' && selectedSha === node.sha;
-              const color = railColor(node.color_index);
-
-              return (
-                <div
-                  key={node.sha}
-                  onMouseEnter={() => setHoveredSha(node.sha)}
-                  onMouseLeave={() => setHoveredSha((curr) => (curr === node.sha ? null : curr))}
-                  onClick={() => onSelectCommit(node.sha)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    onSelectCommit(node.sha);
-                    setContextMenu({ x: e.clientX, y: e.clientY, node });
-                  }}
-                  style={{ height: rowHeight }}
-                  className={`px-4 flex items-center cursor-pointer border-b border-subtle transition ${
-                    isSelected ? 'bg-selected' : 'hover:bg-hover'
-                  }`}
-                >
-                  {useDedicatedRefCol && (
-                    <div
-                      style={{ width: REF_COL_WIDTH }}
-                      className="shrink-0 pr-2 flex items-center justify-end gap-1 overflow-hidden"
-                    >
-                      {node.refs.slice(0, 2).map((refBadge, idx) => (
-                        <InlineRefBadge
-                          key={`${refBadge.name}-${idx}`}
-                          badge={refBadge}
-                          railColor={color}
-                        />
-                      ))}
-                      {node.refs.length > 2 && (
-                        <span className="text-[10px] font-mono text-muted">
-                          +{node.refs.length - 2}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {prefs.showGraph && <div style={{ width: svgWidth }} className="shrink-0" />}
-
-                  {/* Commit Message + Optional Inline Refs + GPG/CI */}
-                  <div className="flex-1 min-w-0 px-2 flex items-center gap-2">
-                    <span className="text-[13px] font-[450] text-primary truncate">
-                      {node.summary}
-                    </span>
-
-                    {prefs.showRefs && !useDedicatedRefCol && node.refs.length > 0 && (
-                      <div className="flex items-center gap-1 shrink-0">
-                        {node.refs.slice(0, 3).map((refBadge, idx) => (
-                          <InlineRefBadge
-                            key={`${refBadge.name}-${idx}`}
-                            badge={refBadge}
-                            railColor={color}
-                          />
-                        ))}
-                        {node.refs.length > 3 && (
-                          <span className="text-[10px] font-mono text-muted">
-                            +{node.refs.length - 3}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {prefs.showGpgCi &&
-                      node.gpg_status &&
-                      (node.gpg_status === 'good' || node.gpg_status === 'G') && (
-                        <span
-                          title={`GPG Verified${node.gpg_signer ? `: ${node.gpg_signer}` : ''}`}
-                          className="shrink-0"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                        </span>
-                      )}
-                    {prefs.showGpgCi &&
-                      node.gpg_status &&
-                      (node.gpg_status === 'bad' || node.gpg_status === 'B') && (
-                        <span title="Bad GPG Signature" className="shrink-0">
-                          <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-                        </span>
-                      )}
-                    {prefs.showGpgCi && node.ci_status && (
-                      <span
-                        title={`CI: ${node.ci_status}`}
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          node.ci_status === 'success'
-                            ? 'bg-emerald-400'
-                            : node.ci_status === 'failure'
-                              ? 'bg-rose-400'
-                              : 'bg-amber-400 animate-pulse'
-                        }`}
-                      />
-                    )}
-                  </div>
-
-                  {/* Author */}
-                  {prefs.showAuthor && (
-                    <div className="w-28 hidden sm:flex items-center justify-end gap-1.5 px-2 min-w-0 shrink-0">
-                      <span
-                        style={{
-                          backgroundColor: `${avatarColor(node.author_name)}20`,
-                          color: avatarColor(node.author_name),
-                        }}
-                        className="w-[18px] h-[18px] rounded-full text-[9px] font-semibold inline-flex items-center justify-center shrink-0"
-                      >
-                        {getInitials(node.author_name)}
-                      </span>
-                      <span className="text-xs text-secondary truncate">{node.author_name}</span>
-                    </div>
-                  )}
-
-                  {/* Date */}
-                  {prefs.showDate && (
-                    <div
-                      className={`${
-                        prefs.dateFormat === 'absolute' ? 'w-24' : 'w-14'
-                      } text-right px-2 text-[11px] text-muted hidden sm:block shrink-0 font-mono`}
-                    >
-                      {prefs.dateFormat === 'absolute'
-                        ? formatAbsoluteShort(node.author_date)
-                        : formatCompactTime(node.author_date)}
-                    </div>
-                  )}
-
-                  {/* SHA */}
-                  {prefs.showSha && (
-                    <div className="w-16 text-right pl-2 font-mono text-[11px] text-muted shrink-0">
-                      {node.short_sha}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {nodes.map((node) => (
+              <CommitRow
+                key={node.sha}
+                node={node}
+                isSelected={inspectorMode === 'commit' && selectedSha === node.sha}
+                rowHeight={rowHeight}
+                useDedicatedRefCol={useDedicatedRefCol}
+                svgWidth={svgWidth}
+                showGraph={prefs.showGraph}
+                showRefs={prefs.showRefs}
+                showGpgCi={prefs.showGpgCi}
+                showAuthor={prefs.showAuthor}
+                showDate={prefs.showDate}
+                dateFormat={prefs.dateFormat}
+                showSha={prefs.showSha}
+                onHoverEnter={handleRowHoverEnter}
+                onHoverLeave={handleRowHoverLeave}
+                onSelect={onSelectCommit}
+                onContextMenu={handleRowContextMenu}
+              />
+            ))}
 
             {nodes.length === 0 && (
               <div className="py-16 text-center text-muted text-xs">
@@ -969,7 +813,356 @@ export function CommitGraph({
       )}
     </section>
   );
-}
+});
+
+const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
+  edges,
+  nodePositions,
+  showWipRow,
+  headRowInfo,
+  headSha,
+  rowHeight,
+  animations,
+  avatarNodes,
+}: {
+  edges: PrecomputedEdge[];
+  nodePositions: PrecomputedNode[];
+  showWipRow: boolean;
+  headRowInfo: { row: number; lane: number; color: number } | undefined;
+  headSha: string | null;
+  rowHeight: number;
+  animations: boolean;
+  avatarNodes: boolean;
+}) {
+  return (
+    <>
+      {/* WIP -> HEAD flowing dashed connector */}
+      {showWipRow && headRowInfo && (
+        <>
+          <path
+            d={metroEdgePath(
+              GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+              rowHeight / 2,
+              GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+              headRowInfo.row * rowHeight + rowHeight / 2,
+              'straight',
+              rowHeight,
+            )}
+            fill="none"
+            stroke="var(--bg-canvas)"
+            strokeWidth={4.5}
+          />
+          <path
+            d={metroEdgePath(
+              GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+              rowHeight / 2,
+              GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+              headRowInfo.row * rowHeight + rowHeight / 2,
+              'straight',
+              rowHeight,
+            )}
+            fill="none"
+            stroke="#fbbf24"
+            strokeWidth={2}
+            strokeDasharray="5 4"
+            className={animations ? 'animate-dash-flow' : undefined}
+            opacity={0.9}
+          />
+        </>
+      )}
+
+      {/* Precomputed Static Metro-Rail Edges with 5px Canvas Halo Under-Stroke */}
+      <g>
+        {edges.map((edge) => (
+          <g key={edge.key}>
+            <path
+              d={edge.d}
+              fill="none"
+              stroke="var(--bg-canvas)"
+              strokeWidth={5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d={edge.d}
+              fill="none"
+              stroke={edge.stroke}
+              strokeWidth={2.2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity={0.88}
+            />
+          </g>
+        ))}
+      </g>
+
+      {/* WIP Node */}
+      {showWipRow && (
+        <g>
+          <circle
+            cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
+            cy={rowHeight / 2}
+            r={7.5}
+            fill="#fbbf24"
+            className={animations ? 'animate-head-breathe' : undefined}
+            opacity={0.22}
+          />
+          <circle
+            cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
+            cy={rowHeight / 2}
+            r={4.5}
+            fill="var(--bg-canvas)"
+            stroke="#fbbf24"
+            strokeWidth={2}
+            strokeDasharray="3 2"
+          />
+        </g>
+      )}
+
+      {/* Precomputed Static Commit Nodes */}
+      <g>
+        {nodePositions.map((pos) => {
+          const isHead = pos.sha === headSha;
+          if (avatarNodes) {
+            return (
+              <g key={pos.sha}>
+                {isHead && (
+                  <circle
+                    cx={pos.cx}
+                    cy={pos.cy}
+                    r={10.5}
+                    fill={pos.color}
+                    className={animations ? 'animate-head-breathe' : undefined}
+                    opacity={0.25}
+                  />
+                )}
+                <circle
+                  cx={pos.cx}
+                  cy={pos.cy}
+                  r={8}
+                  fill="var(--bg-card)"
+                  stroke={pos.color}
+                  strokeWidth={1.8}
+                />
+                <text
+                  x={pos.cx}
+                  y={pos.cy + 3}
+                  textAnchor="middle"
+                  fontSize="7.5"
+                  fontWeight="700"
+                  fill={pos.color}
+                  fontFamily="var(--font-sans)"
+                >
+                  {pos.initials}
+                </text>
+              </g>
+            );
+          }
+
+          return (
+            <g key={pos.sha}>
+              {isHead && (
+                <circle
+                  cx={pos.cx}
+                  cy={pos.cy}
+                  r={8.5}
+                  fill={pos.color}
+                  className={animations ? 'animate-head-breathe' : undefined}
+                  opacity={0.22}
+                />
+              )}
+              {pos.isMerge ? (
+                <>
+                  <circle
+                    cx={pos.cx}
+                    cy={pos.cy}
+                    r={5.5}
+                    fill="var(--bg-canvas)"
+                    stroke={pos.color}
+                    strokeWidth={2.2}
+                  />
+                  <circle cx={pos.cx} cy={pos.cy} r={2.3} fill={pos.color} />
+                </>
+              ) : (
+                <circle
+                  cx={pos.cx}
+                  cy={pos.cy}
+                  r={4.2}
+                  fill={pos.color}
+                  stroke="var(--bg-canvas)"
+                  strokeWidth={1.6}
+                />
+              )}
+            </g>
+          );
+        })}
+      </g>
+    </>
+  );
+});
+
+const CommitRow = memo(function CommitRow({
+  node,
+  isSelected,
+  rowHeight,
+  useDedicatedRefCol,
+  svgWidth,
+  showGraph,
+  showRefs,
+  showGpgCi,
+  showAuthor,
+  showDate,
+  dateFormat,
+  showSha,
+  onHoverEnter,
+  onHoverLeave,
+  onSelect,
+  onContextMenu,
+}: {
+  node: CommitNode;
+  isSelected: boolean;
+  rowHeight: number;
+  useDedicatedRefCol: boolean;
+  svgWidth: number;
+  showGraph: boolean;
+  showRefs: boolean;
+  showGpgCi: boolean;
+  showAuthor: boolean;
+  showDate: boolean;
+  dateFormat: 'relative' | 'absolute';
+  showSha: boolean;
+  onHoverEnter: (sha: string) => void;
+  onHoverLeave: (sha: string) => void;
+  onSelect: (sha: string) => void;
+  onContextMenu: (e: React.MouseEvent, node: CommitNode) => void;
+}) {
+  const color = railColor(node.color_index);
+
+  return (
+    <div
+      onMouseEnter={() => onHoverEnter(node.sha)}
+      onMouseLeave={() => onHoverLeave(node.sha)}
+      onClick={() => onSelect(node.sha)}
+      onContextMenu={(e) => onContextMenu(e, node)}
+      style={{ height: rowHeight }}
+      className={`px-4 flex items-center cursor-pointer border-b border-subtle transition ${
+        isSelected ? 'bg-selected' : 'hover:bg-hover'
+      }`}
+    >
+      {useDedicatedRefCol && (
+        <div
+          style={{ width: REF_COL_WIDTH }}
+          className="shrink-0 pr-2 flex items-center justify-end gap-1 overflow-hidden"
+        >
+          {node.refs.slice(0, 2).map((refBadge, idx) => (
+            <InlineRefBadge
+              key={`${refBadge.name}-${idx}`}
+              badge={refBadge}
+              railColor={color}
+            />
+          ))}
+          {node.refs.length > 2 && (
+            <span className="text-[10px] font-mono text-muted">
+              +{node.refs.length - 2}
+            </span>
+          )}
+        </div>
+      )}
+
+      {showGraph && <div style={{ width: svgWidth }} className="shrink-0" />}
+
+      {/* Commit Message + Optional Inline Refs + GPG/CI */}
+      <div className="flex-1 min-w-0 px-2 flex items-center gap-2">
+        <span className="text-[13px] font-[450] text-primary truncate">
+          {node.summary}
+        </span>
+
+        {showRefs && !useDedicatedRefCol && node.refs.length > 0 && (
+          <div className="flex items-center gap-1 shrink-0">
+            {node.refs.slice(0, 3).map((refBadge, idx) => (
+              <InlineRefBadge
+                key={`${refBadge.name}-${idx}`}
+                badge={refBadge}
+                railColor={color}
+              />
+            ))}
+            {node.refs.length > 3 && (
+              <span className="text-[10px] font-mono text-muted">
+                +{node.refs.length - 3}
+              </span>
+            )}
+          </div>
+        )}
+
+        {showGpgCi &&
+          node.gpg_status &&
+          (node.gpg_status === 'good' || node.gpg_status === 'G') && (
+            <span
+              title={`GPG Verified${node.gpg_signer ? `: ${node.gpg_signer}` : ''}`}
+              className="shrink-0"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            </span>
+          )}
+        {showGpgCi &&
+          node.gpg_status &&
+          (node.gpg_status === 'bad' || node.gpg_status === 'B') && (
+            <span title="Bad GPG Signature" className="shrink-0">
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+            </span>
+          )}
+        {showGpgCi && node.ci_status && (
+          <span
+            title={`CI: ${node.ci_status}`}
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              node.ci_status === 'success'
+                ? 'bg-emerald-400'
+                : node.ci_status === 'failure'
+                  ? 'bg-rose-400'
+                  : 'bg-amber-400 animate-pulse'
+            }`}
+          />
+        )}
+      </div>
+
+      {/* Author */}
+      {showAuthor && (
+        <div className="w-28 hidden sm:flex items-center justify-end gap-1.5 px-2 min-w-0 shrink-0">
+          <span
+            style={{
+              backgroundColor: `${avatarColor(node.author_name)}20`,
+              color: avatarColor(node.author_name),
+            }}
+            className="w-[18px] h-[18px] rounded-full text-[9px] font-semibold inline-flex items-center justify-center shrink-0"
+          >
+            {getInitials(node.author_name)}
+          </span>
+          <span className="text-xs text-secondary truncate">{node.author_name}</span>
+        </div>
+      )}
+
+      {/* Date */}
+      {showDate && (
+        <div
+          className={`${
+            dateFormat === 'absolute' ? 'w-24' : 'w-14'
+          } text-right px-2 text-[11px] text-muted hidden sm:block shrink-0 font-mono`}
+        >
+          {dateFormat === 'absolute'
+            ? formatAbsoluteShort(node.author_date)
+            : formatCompactTime(node.author_date)}
+        </div>
+      )}
+
+      {/* SHA */}
+      {showSha && (
+        <div className="w-16 text-right pl-2 font-mono text-[11px] text-muted shrink-0">
+          {node.short_sha}
+        </div>
+      )}
+    </div>
+  );
+});
 
 /**
  * Computes silky Metro-Rail S-curves:
