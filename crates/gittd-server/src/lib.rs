@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 pub use routes::build_router;
 pub use state::{default_data_dir, generate_session_token, AppState, ServerMode};
 
-#[allow(unused_variables)]
+#[allow(unused_variables, dead_code)]
 pub(crate) fn hide_std_console_window(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
@@ -26,7 +26,7 @@ pub(crate) fn hide_std_console_window(cmd: &mut std::process::Command) {
     }
 }
 
-#[allow(unused_variables)]
+#[allow(unused_variables, dead_code)]
 pub(crate) fn hide_tokio_console_window(cmd: &mut tokio::process::Command) {
     #[cfg(windows)]
     {

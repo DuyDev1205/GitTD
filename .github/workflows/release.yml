@@ -124,6 +124,8 @@ jobs:
     name: Build macOS Universal (.dmg)
     needs: build-frontend
     runs-on: macos-latest
+    env:
+      HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -137,7 +139,14 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Build Tauri v2 Universal DMG
+      - name: Build Tauri v2 Universal DMG (Unsigned)
+        if: ${{ env.HAS_APPLE_SIGNING != 'true' }}
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: .
+          args: --target universal-apple-darwin --bundles dmg --config '{"build":{"beforeBuildCommand":""}}'
+      - name: Build Tauri v2 Universal DMG (Signed & Notarized)
+        if: ${{ env.HAS_APPLE_SIGNING == 'true' }}
         uses: tauri-apps/tauri-action@v0
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
