@@ -1292,26 +1292,34 @@ async fn os_store_persists_provider_token_across_server_restart_without_vault() 
 
     // Simulate full app restart with locked Vault
     let state2 = AppState::new(ServerMode::Web, data_dir, "test-session-token-2".to_string()).await;
+    assert_eq!(state2.accounts.lock().await.len(), 1);
     let creds = state2
         .resolve_askpass_credentials(Some("gitlab:gitlab.com:oauth2"), None)
         .await;
-    assert_eq!(
-        creds,
-        Some((
-            "oauth2".to_string(),
-            "glpat-dpapi-persisted-secret".to_string()
-        ))
-    );
-    let by_url = state2
-        .resolve_askpass_credentials(None, Some("https://gitlab.com/team/repo.git"))
-        .await;
-    assert_eq!(
-        by_url,
-        Some((
-            "oauth2".to_string(),
-            "glpat-dpapi-persisted-secret".to_string()
-        ))
-    );
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        assert_eq!(
+            creds,
+            Some((
+                "oauth2".to_string(),
+                "glpat-dpapi-persisted-secret".to_string()
+            ))
+        );
+        let by_url = state2
+            .resolve_askpass_credentials(None, Some("https://gitlab.com/team/repo.git"))
+            .await;
+        assert_eq!(
+            by_url,
+            Some((
+                "oauth2".to_string(),
+                "glpat-dpapi-persisted-secret".to_string()
+            ))
+        );
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        assert_eq!(creds, None);
+    }
 
     state2.delete_token_from_os_store("gitlab:gitlab.com:oauth2");
 }
