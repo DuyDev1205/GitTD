@@ -179,15 +179,12 @@ pub fn verify_sha256_against_sums(
     Ok(computed)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn is_tauri_exe_name(exe_path: &Path) -> bool {
-    exe_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|name| {
-            let lower = name.to_ascii_lowercase();
-            lower == "git td.exe" || lower == "gittd-desktop.exe"
-        })
-        .unwrap_or(false)
+    let raw = exe_path.to_string_lossy();
+    let name = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let lower = name.to_ascii_lowercase();
+    lower == "git td.exe" || lower == "gittd-desktop.exe"
 }
 
 fn is_tauri_installed_windows() -> bool {
