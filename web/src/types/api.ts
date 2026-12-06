@@ -353,6 +353,26 @@ export interface ProviderAccount {
   created_at?: string;
 }
 
+export interface ActiveRepoHost {
+  host: string;
+  provider?: ProviderKind | null;
+  remote_name: string;
+}
+
+export interface ProviderHostStatusResponse {
+  active_repo_hosts: ActiveRepoHost[];
+  cli_available: {
+    gh: boolean;
+    glab: boolean;
+    git_credential: boolean;
+  };
+}
+
+export interface ImportLocalProviderResponse {
+  account: ProviderAccount;
+  source: string;
+}
+
 export interface RemoteRepo {
   id: string;
   name: string;
@@ -490,6 +510,8 @@ export interface FileHistoryResponse {
   commits: CommitNode[];
 }
 
+export type GraphNodeStyle = 'avatars' | 'avatars-all' | 'dots';
+
 export interface GraphPrefs {
   showGraph: boolean;
   showRefs: boolean;
@@ -501,6 +523,7 @@ export interface GraphPrefs {
   showGpgCi: boolean;
   animations: boolean;
   avatarNodes: boolean;
+  nodeStyle?: GraphNodeStyle;
   density: 'compact' | 'standard' | 'relaxed';
 }
 

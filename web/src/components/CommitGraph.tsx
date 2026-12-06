@@ -15,15 +15,18 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { api } from '../api/client';
 import type {
   CommitNode,
   EdgeType,
+  GraphNodeStyle,
   GraphPrefs,
   GraphResponse,
   RefBadge,
   StatusResponse,
 } from '../types/api';
-import { avatarColor, formatRelativeTime, getInitials, railColor } from '../utils/format';
+import { formatRelativeTime, railColor } from '../utils/format';
+import { AuthorAvatar } from './AuthorAvatar';
 
 export const DEFAULT_GRAPH_PREFS: GraphPrefs = {
   showGraph: true,
@@ -35,7 +38,8 @@ export const DEFAULT_GRAPH_PREFS: GraphPrefs = {
   showSha: true,
   showGpgCi: true,
   animations: true,
-  avatarNodes: false,
+  avatarNodes: true,
+  nodeStyle: 'avatars',
   density: 'standard',
 };
 
@@ -52,6 +56,8 @@ interface CommitGraphProps {
   inspectorMode: 'wip' | 'commit';
   search: string;
   branchFilter: string | null;
+  prefs?: GraphPrefs;
+  onChangePrefs?: (updater: GraphPrefs | ((prev: GraphPrefs) => GraphPrefs)) => void;
   onSearchChange: (val: string) => void;
   onClearBranchFilter: () => void;
   onToggleFocusBranch: () => void;
@@ -71,8 +77,6 @@ interface CommitGraphProps {
   onCopySha: (sha: string) => void;
 }
 
-const LANE_WIDTH = 17;
-const GRAPH_PAD_X = 16;
 const REF_COL_WIDTH = 152;
 
 interface PrecomputedEdge {
@@ -88,7 +92,8 @@ interface PrecomputedNode {
   cy: number;
   color: string;
   isMerge: boolean;
-  initials: string;
+  authorName: string;
+  authorEmail: string;
 }
 
 export const CommitGraph = memo(function CommitGraph({
@@ -98,6 +103,8 @@ export const CommitGraph = memo(function CommitGraph({
   inspectorMode,
   search,
   branchFilter,
+  prefs: controlledPrefs,
+  onChangePrefs,
   onSearchChange,
   onClearBranchFilter,
   onToggleFocusBranch,
@@ -116,7 +123,7 @@ export const CommitGraph = memo(function CommitGraph({
   onCompareRevisions,
   onCopySha,
 }: CommitGraphProps) {
-  const [prefs, setPrefs] = useState<GraphPrefs>(() => {
+  const [internalPrefs, setInternalPrefs] = useState<GraphPrefs>(() => {
     try {
       const raw = localStorage.getItem('gittd_graph_prefs');
       if (raw) return { ...DEFAULT_GRAPH_PREFS, ...(JSON.parse(raw) as Partial<GraphPrefs>) };
@@ -126,9 +133,23 @@ export const CommitGraph = memo(function CommitGraph({
     return DEFAULT_GRAPH_PREFS;
   });
 
-  useEffect(() => {
-    localStorage.setItem('gittd_graph_prefs', JSON.stringify(prefs));
-  }, [prefs]);
+  const prefs = controlledPrefs ?? internalPrefs;
+
+  const updatePrefs = useCallback(
+    (updater: GraphPrefs | ((prev: GraphPrefs) => GraphPrefs)) => {
+      if (onChangePrefs) {
+        onChangePrefs(updater);
+        return;
+      }
+      setInternalPrefs((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        localStorage.setItem('gittd_graph_prefs', JSON.stringify(next));
+        api.saveUiPrefs({ graphPrefs: next }).catch(() => {});
+        return next;
+      });
+    },
+    [onChangePrefs],
+  );
 
   const [showColumnsPopover, setShowColumnsPopover] = useState(false);
   const [hoveredSha, setHoveredSha] = useState<string | null>(null);
@@ -170,6 +191,10 @@ export const CommitGraph = memo(function CommitGraph({
     };
   }, []);
 
+  const nodeStyle: GraphNodeStyle = prefs.nodeStyle ?? 'avatars';
+  const laneWidth = nodeStyle === 'dots' ? 17 : 24;
+  const graphPadX = nodeStyle === 'dots' ? 16 : 20;
+
   const rowHeight = DENSITY_HEIGHT[prefs.density];
   const nodes = graph?.nodes ?? [];
   const wipCount =
@@ -182,7 +207,7 @@ export const CommitGraph = memo(function CommitGraph({
   const rowOffset = showWipRow ? 1 : 0;
   const totalRows = nodes.length + rowOffset;
   const maxLanes = Math.max(1, graph?.max_lanes ?? 1);
-  const svgWidth = Math.max(60, GRAPH_PAD_X * 2 + maxLanes * LANE_WIDTH);
+  const svgWidth = Math.max(60, graphPadX * 2 + maxLanes * laneWidth);
   const svgHeight = Math.max(rowHeight, totalRows * rowHeight);
   const useDedicatedRefCol = prefs.showRefs && prefs.refsPlacement === 'column';
   const svgLeftOffset = useDedicatedRefCol ? REF_COL_WIDTH + 16 : 16;
@@ -215,7 +240,7 @@ export const CommitGraph = memo(function CommitGraph({
     for (let idx = 0; idx < nodes.length; idx++) {
       const node = nodes[idx];
       const fromRow = idx + rowOffset;
-      const x1 = GRAPH_PAD_X + node.lane * LANE_WIDTH;
+      const x1 = graphPadX + node.lane * laneWidth;
       const y1 = fromRow * rowHeight + rowHeight / 2;
       const color = railColor(node.color_index);
 
@@ -225,7 +250,8 @@ export const CommitGraph = memo(function CommitGraph({
         cy: y1,
         color,
         isMerge: node.parents.length > 1,
-        initials: getInitials(node.author_name),
+        authorName: node.author_name,
+        authorEmail: node.author_email,
       };
       nodePositions.push(pos);
       nodeBySha.set(node.sha, pos);
@@ -251,7 +277,7 @@ export const CommitGraph = memo(function CommitGraph({
         const edge = edgesToRender[eIdx];
         const target = shaToRow.get(edge.toSha);
         if (!target) continue;
-        const x2 = GRAPH_PAD_X + target.lane * LANE_WIDTH;
+        const x2 = graphPadX + target.lane * laneWidth;
         const y2 = target.row * rowHeight + rowHeight / 2;
         const preEdge: PrecomputedEdge = {
           key: `${node.sha}-${edge.toSha}-${eIdx}`,
@@ -268,7 +294,7 @@ export const CommitGraph = memo(function CommitGraph({
     }
 
     return { edges, edgesBySource, nodePositions, nodeBySha };
-  }, [nodes, rowHeight, rowOffset, shaToRow]);
+  }, [nodes, rowHeight, rowOffset, shaToRow, laneWidth, graphPadX]);
 
   const handleRowHoverEnter = useCallback(
     (sha: string) => {
@@ -307,8 +333,18 @@ export const CommitGraph = memo(function CommitGraph({
     inspectorMode === 'commit' && selectedSha
       ? precomputedGraph.nodeBySha.get(selectedSha) ?? null
       : null;
+  const selectedEdges =
+    inspectorMode === 'commit' && selectedSha
+      ? precomputedGraph.edgesBySource.get(selectedSha) ?? null
+      : null;
   const hoveredPos = hoveredSha ? precomputedGraph.nodeBySha.get(hoveredSha) ?? null : null;
   const hoveredEdges = hoveredSha ? precomputedGraph.edgesBySource.get(hoveredSha) ?? null : null;
+
+  const isAvatarForPos = (pos: PrecomputedNode | null) =>
+    Boolean(pos) && (nodeStyle === 'avatars-all' || (nodeStyle === 'avatars' && !pos!.isMerge));
+
+  const selectedIsAvatar = isAvatarForPos(selectedPos);
+  const hoveredIsAvatar = isAvatarForPos(hoveredPos);
 
   const headBranch = graph?.head_branch ?? status?.branch ?? null;
   const isBranchFocused = !!headBranch && branchFilter === headBranch;
@@ -398,7 +434,7 @@ export const CommitGraph = memo(function CommitGraph({
                 <span className="font-semibold text-primary">Columns &amp; Graph Settings</span>
                 <button
                   type="button"
-                  onClick={() => setPrefs(DEFAULT_GRAPH_PREFS)}
+                  onClick={() => updatePrefs(DEFAULT_GRAPH_PREFS)}
                   className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
                 >
                   Reset
@@ -412,12 +448,12 @@ export const CommitGraph = memo(function CommitGraph({
                 <ToggleRow
                   label="Metro-Rail Graph"
                   checked={prefs.showGraph}
-                  onChange={(v) => setPrefs((p) => ({ ...p, showGraph: v }))}
+                  onChange={(v) => updatePrefs((p) => ({ ...p, showGraph: v }))}
                 />
                 <ToggleRow
                   label="Branch / Tag Badges"
                   checked={prefs.showRefs}
-                  onChange={(v) => setPrefs((p) => ({ ...p, showRefs: v }))}
+                  onChange={(v) => updatePrefs((p) => ({ ...p, showRefs: v }))}
                 />
                 {prefs.showRefs && (
                   <div className="flex items-center justify-between pl-4 py-0.5 text-[11px] text-secondary">
@@ -427,7 +463,7 @@ export const CommitGraph = memo(function CommitGraph({
                         <button
                           key={mode}
                           type="button"
-                          onClick={() => setPrefs((p) => ({ ...p, refsPlacement: mode }))}
+                          onClick={() => updatePrefs((p) => ({ ...p, refsPlacement: mode }))}
                           className={`px-1.5 py-0.5 rounded capitalize cursor-pointer ${
                             prefs.refsPlacement === mode
                               ? 'bg-card text-primary font-medium'
@@ -443,12 +479,12 @@ export const CommitGraph = memo(function CommitGraph({
                 <ToggleRow
                   label="Author"
                   checked={prefs.showAuthor}
-                  onChange={(v) => setPrefs((p) => ({ ...p, showAuthor: v }))}
+                  onChange={(v) => updatePrefs((p) => ({ ...p, showAuthor: v }))}
                 />
                 <ToggleRow
                   label="Date"
                   checked={prefs.showDate}
-                  onChange={(v) => setPrefs((p) => ({ ...p, showDate: v }))}
+                  onChange={(v) => updatePrefs((p) => ({ ...p, showDate: v }))}
                 />
                 {prefs.showDate && (
                   <div className="flex items-center justify-between pl-4 py-0.5 text-[11px] text-secondary">
@@ -458,7 +494,7 @@ export const CommitGraph = memo(function CommitGraph({
                         <button
                           key={fmt}
                           type="button"
-                          onClick={() => setPrefs((p) => ({ ...p, dateFormat: fmt }))}
+                          onClick={() => updatePrefs((p) => ({ ...p, dateFormat: fmt }))}
                           className={`px-1.5 py-0.5 rounded capitalize cursor-pointer ${
                             prefs.dateFormat === fmt
                               ? 'bg-card text-primary font-medium'
@@ -474,12 +510,12 @@ export const CommitGraph = memo(function CommitGraph({
                 <ToggleRow
                   label="Commit SHA"
                   checked={prefs.showSha}
-                  onChange={(v) => setPrefs((p) => ({ ...p, showSha: v }))}
+                  onChange={(v) => updatePrefs((p) => ({ ...p, showSha: v }))}
                 />
                 <ToggleRow
                   label="GPG & CI Status"
                   checked={prefs.showGpgCi}
-                  onChange={(v) => setPrefs((p) => ({ ...p, showGpgCi: v }))}
+                  onChange={(v) => updatePrefs((p) => ({ ...p, showGpgCi: v }))}
                 />
               </div>
 
@@ -490,13 +526,40 @@ export const CommitGraph = memo(function CommitGraph({
                 <ToggleRow
                   label="Smooth Animations"
                   checked={prefs.animations}
-                  onChange={(v) => setPrefs((p) => ({ ...p, animations: v }))}
+                  onChange={(v) => updatePrefs((p) => ({ ...p, animations: v }))}
                 />
-                <ToggleRow
-                  label="Author Avatar Nodes"
-                  checked={prefs.avatarNodes}
-                  onChange={(v) => setPrefs((p) => ({ ...p, avatarNodes: v }))}
-                />
+                <div className="flex items-center justify-between py-0.5 text-[11px] text-secondary">
+                  <span>Graph Nodes</span>
+                  <div className="flex rounded bg-input border border-subtle p-0.5">
+                    {(
+                      [
+                        ['avatars', 'Avatars'],
+                        ['avatars-all', 'All'],
+                        ['dots', 'Dots'],
+                      ] as const
+                    ).map(([styleId, label]) => (
+                      <button
+                        key={styleId}
+                        type="button"
+                        data-testid={`graph-node-style-${styleId}`}
+                        onClick={() =>
+                          updatePrefs((p) => ({
+                            ...p,
+                            nodeStyle: styleId,
+                            avatarNodes: styleId !== 'dots',
+                          }))
+                        }
+                        className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                          nodeStyle === styleId
+                            ? 'bg-card text-primary font-medium'
+                            : 'text-muted hover:text-primary'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="flex items-center justify-between py-0.5 text-[11px] text-secondary">
                   <span>Row Density</span>
                   <div className="flex rounded bg-input border border-subtle p-0.5">
@@ -504,7 +567,7 @@ export const CommitGraph = memo(function CommitGraph({
                       <button
                         key={d}
                         type="button"
-                        onClick={() => setPrefs((p) => ({ ...p, density: d }))}
+                        onClick={() => updatePrefs((p) => ({ ...p, density: d }))}
                         className={`px-1.5 py-0.5 rounded capitalize cursor-pointer ${
                           prefs.density === d
                             ? 'bg-card text-primary font-medium'
@@ -562,46 +625,120 @@ export const CommitGraph = memo(function CommitGraph({
                 headRowInfo={headRowInfo}
                 headSha={graph?.head_sha ?? null}
                 rowHeight={rowHeight}
+                laneWidth={laneWidth}
+                graphPadX={graphPadX}
                 animations={prefs.animations}
-                avatarNodes={prefs.avatarNodes}
+                nodeStyle={nodeStyle}
               />
 
-              {/* Tiny Selected + Hovered Overlay (updates 1-4 elements instead of 600 paths) */}
+              {/* Tiny Active Overlay: Selected + Hovered Edge Trails, Ripple & Halo (max 1-4 paths -> 60fps) */}
               <g>
-                {selectedPos && (
-                  <circle
-                    cx={selectedPos.cx}
-                    cy={selectedPos.cy}
-                    r={prefs.avatarNodes ? 10.5 : 8.5}
-                    fill={selectedPos.color}
-                    opacity={0.24}
-                  />
-                )}
+                {selectedEdges &&
+                  selectedEdges.map((edge) => (
+                    <g key={`sel-edge-${edge.key}`}>
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeWidth={6.5}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity={0.28}
+                      />
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeWidth={3.0}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity={1}
+                      />
+                      {prefs.animations && (
+                        <path
+                          d={edge.d}
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeWidth={1.8}
+                          strokeLinecap="round"
+                          strokeDasharray="6 14"
+                          opacity={0.65}
+                          className="animate-rail-flow"
+                        />
+                      )}
+                    </g>
+                  ))}
 
                 {hoveredEdges &&
                   hoveredEdges.map((edge) => (
-                    <path
-                      key={`hov-${edge.key}`}
-                      d={edge.d}
-                      fill="none"
-                      stroke={edge.stroke}
-                      strokeWidth={3.1}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      opacity={1}
-                    />
+                    <g key={`hov-edge-${edge.key}`}>
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeWidth={6.5}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity={0.28}
+                      />
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeWidth={3.0}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity={1}
+                      />
+                      {prefs.animations && (
+                        <path
+                          d={edge.d}
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeWidth={1.8}
+                          strokeLinecap="round"
+                          strokeDasharray="6 14"
+                          opacity={0.65}
+                          className="animate-rail-flow"
+                        />
+                      )}
+                    </g>
                   ))}
+
+                {selectedPos && (
+                  <>
+                    {prefs.animations && (
+                      <circle
+                        key={`ripple-${selectedPos.sha}`}
+                        cx={selectedPos.cx}
+                        cy={selectedPos.cy}
+                        r={selectedIsAvatar ? 12 : 7}
+                        fill="none"
+                        stroke={selectedPos.color}
+                        strokeWidth={2}
+                        className="animate-node-ripple"
+                      />
+                    )}
+                    <circle
+                      cx={selectedPos.cx}
+                      cy={selectedPos.cy}
+                      r={selectedIsAvatar ? 13 : 8.5}
+                      fill={selectedPos.color}
+                      opacity={0.28}
+                    />
+                  </>
+                )}
 
                 {hoveredPos && (
                   <>
                     <circle
                       cx={hoveredPos.cx}
                       cy={hoveredPos.cy}
-                      r={prefs.avatarNodes ? 11 : 7.5}
+                      r={hoveredIsAvatar ? 13.5 : 8}
                       fill={hoveredPos.color}
-                      opacity={0.22}
+                      opacity={0.24}
                     />
-                    {!prefs.avatarNodes && (
+                    {!hoveredIsAvatar && (
                       <circle
                         cx={hoveredPos.cx}
                         cy={hoveredPos.cy}
@@ -615,6 +752,64 @@ export const CommitGraph = memo(function CommitGraph({
                 )}
               </g>
             </svg>
+          )}
+
+          {/* Memoized Avatar Node Overlay (independent of hoveredSha / selectedSha) */}
+          {prefs.showGraph && nodeStyle !== 'dots' && (
+            <AvatarNodeOverlay
+              nodePositions={precomputedGraph.nodePositions}
+              svgLeftOffset={svgLeftOffset}
+              svgWidth={svgWidth}
+              svgHeight={svgHeight}
+              nodeStyle={nodeStyle}
+            />
+          )}
+
+          {/* Tiny 1-2 Element Active Avatar Glow / Hover Pop Overlay */}
+          {prefs.showGraph && (selectedIsAvatar || hoveredIsAvatar) && (
+            <div
+              style={{ left: svgLeftOffset, width: svgWidth, height: svgHeight }}
+              className="absolute top-0 pointer-events-none z-30"
+            >
+              {selectedPos && selectedIsAvatar && selectedPos.sha !== hoveredPos?.sha && (
+                <div
+                  style={{
+                    left: selectedPos.cx - 10,
+                    top: selectedPos.cy - 10,
+                    boxShadow: `0 0 12px ${selectedPos.color}77, 0 0 0 1.5px var(--bg-canvas)`,
+                  }}
+                  className="absolute rounded-full"
+                >
+                  <AuthorAvatar
+                    name={selectedPos.authorName}
+                    email={selectedPos.authorEmail}
+                    size={20}
+                    ringColor={selectedPos.color}
+                    ringWidth={2}
+                  />
+                </div>
+              )}
+
+              {hoveredPos && hoveredIsAvatar && (
+                <div
+                  style={{
+                    left: hoveredPos.cx - 10,
+                    top: hoveredPos.cy - 10,
+                    transform: prefs.animations ? 'scale(1.16)' : 'scale(1)',
+                    boxShadow: `0 0 12px ${hoveredPos.color}88, 0 0 0 1.5px var(--bg-canvas)`,
+                  }}
+                  className="absolute rounded-full transition-transform duration-150"
+                >
+                  <AuthorAvatar
+                    name={hoveredPos.authorName}
+                    email={hoveredPos.authorEmail}
+                    size={20}
+                    ringColor={hoveredPos.color}
+                    ringWidth={2}
+                  />
+                </div>
+              )}
+            </div>
           )}
 
           {/* Commit Rows */}
@@ -849,8 +1044,10 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
   headRowInfo,
   headSha,
   rowHeight,
+  laneWidth,
+  graphPadX,
   animations,
-  avatarNodes,
+  nodeStyle,
 }: {
   edges: PrecomputedEdge[];
   nodePositions: PrecomputedNode[];
@@ -858,8 +1055,10 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
   headRowInfo: { row: number; lane: number; color: number } | undefined;
   headSha: string | null;
   rowHeight: number;
+  laneWidth: number;
+  graphPadX: number;
   animations: boolean;
-  avatarNodes: boolean;
+  nodeStyle: GraphNodeStyle;
 }) {
   return (
     <>
@@ -868,9 +1067,9 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
         <>
           <path
             d={metroEdgePath(
-              GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+              graphPadX + headRowInfo.lane * laneWidth,
               rowHeight / 2,
-              GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+              graphPadX + headRowInfo.lane * laneWidth,
               headRowInfo.row * rowHeight + rowHeight / 2,
               'straight',
               rowHeight,
@@ -881,9 +1080,9 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
           />
           <path
             d={metroEdgePath(
-              GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+              graphPadX + headRowInfo.lane * laneWidth,
               rowHeight / 2,
-              GRAPH_PAD_X + headRowInfo.lane * LANE_WIDTH,
+              graphPadX + headRowInfo.lane * laneWidth,
               headRowInfo.row * rowHeight + rowHeight / 2,
               'straight',
               rowHeight,
@@ -892,21 +1091,30 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
             stroke="#fbbf24"
             strokeWidth={2}
             strokeDasharray="5 4"
-            className={animations ? 'animate-dash-flow' : undefined}
-            opacity={0.9}
+            className={animations ? 'animate-rail-flow' : undefined}
+            opacity={0.92}
           />
         </>
       )}
 
-      {/* Precomputed Static Metro-Rail Edges with 5px Canvas Halo Under-Stroke */}
+      {/* Precomputed Static Metro-Rail Edges with Luminous Under-Glow + Canvas Halo */}
       <g>
         {edges.map((edge) => (
           <g key={edge.key}>
             <path
               d={edge.d}
               fill="none"
+              stroke={edge.stroke}
+              strokeWidth={5.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity="var(--rail-glow-opacity, 0.14)"
+            />
+            <path
+              d={edge.d}
+              fill="none"
               stroke="var(--bg-canvas)"
-              strokeWidth={5}
+              strokeWidth={4.5}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
@@ -917,7 +1125,7 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
               strokeWidth={2.2}
               strokeLinecap="round"
               strokeLinejoin="round"
-              opacity={0.88}
+              opacity={0.9}
             />
           </g>
         ))}
@@ -927,7 +1135,7 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
       {showWipRow && (
         <g>
           <circle
-            cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
+            cx={graphPadX + (headRowInfo?.lane ?? 0) * laneWidth}
             cy={rowHeight / 2}
             r={7.5}
             fill="#fbbf24"
@@ -935,7 +1143,7 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
             opacity={0.22}
           />
           <circle
-            cx={GRAPH_PAD_X + (headRowInfo?.lane ?? 0) * LANE_WIDTH}
+            cx={graphPadX + (headRowInfo?.lane ?? 0) * laneWidth}
             cy={rowHeight / 2}
             r={4.5}
             fill="var(--bg-canvas)"
@@ -946,42 +1154,51 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
         </g>
       )}
 
-      {/* Precomputed Static Commit Nodes */}
+      {/* Precomputed Static Commit Nodes & HEAD Orbital Rings */}
       <g>
         {nodePositions.map((pos) => {
           const isHead = pos.sha === headSha;
-          if (avatarNodes) {
+          const isAvatar =
+            nodeStyle === 'avatars-all' || (nodeStyle === 'avatars' && !pos.isMerge);
+
+          if (isAvatar) {
             return (
               <g key={pos.sha}>
                 {isHead && (
+                  <>
+                    <circle
+                      cx={pos.cx}
+                      cy={pos.cy}
+                      r={13}
+                      fill={pos.color}
+                      className={animations ? 'animate-head-breathe' : undefined}
+                      opacity={0.26}
+                    />
+                    <circle
+                      cx={pos.cx}
+                      cy={pos.cy}
+                      r={13.5}
+                      fill="none"
+                      stroke={pos.color}
+                      strokeWidth={1.3}
+                      strokeDasharray="3 4"
+                      opacity={0.8}
+                      className={animations ? 'animate-spin-slow' : undefined}
+                    />
+                  </>
+                )}
+                {nodeStyle === 'avatars-all' && pos.isMerge && (
                   <circle
                     cx={pos.cx}
                     cy={pos.cy}
-                    r={10.5}
-                    fill={pos.color}
-                    className={animations ? 'animate-head-breathe' : undefined}
-                    opacity={0.25}
+                    r={12.5}
+                    fill="none"
+                    stroke={pos.color}
+                    strokeWidth={1.2}
+                    opacity={0.55}
                   />
                 )}
-                <circle
-                  cx={pos.cx}
-                  cy={pos.cy}
-                  r={8}
-                  fill="var(--bg-card)"
-                  stroke={pos.color}
-                  strokeWidth={1.8}
-                />
-                <text
-                  x={pos.cx}
-                  y={pos.cy + 3}
-                  textAnchor="middle"
-                  fontSize="7.5"
-                  fontWeight="700"
-                  fill={pos.color}
-                  fontFamily="var(--font-sans)"
-                >
-                  {pos.initials}
-                </text>
+                <circle cx={pos.cx} cy={pos.cy} r={11.5} fill="var(--bg-canvas)" />
               </g>
             );
           }
@@ -989,26 +1206,40 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
           return (
             <g key={pos.sha}>
               {isHead && (
-                <circle
-                  cx={pos.cx}
-                  cy={pos.cy}
-                  r={8.5}
-                  fill={pos.color}
-                  className={animations ? 'animate-head-breathe' : undefined}
-                  opacity={0.22}
-                />
-              )}
-              {pos.isMerge ? (
                 <>
                   <circle
                     cx={pos.cx}
                     cy={pos.cy}
-                    r={5.5}
+                    r={9.5}
+                    fill={pos.color}
+                    className={animations ? 'animate-head-breathe' : undefined}
+                    opacity={0.24}
+                  />
+                  <circle
+                    cx={pos.cx}
+                    cy={pos.cy}
+                    r={10.5}
+                    fill="none"
+                    stroke={pos.color}
+                    strokeWidth={1.2}
+                    strokeDasharray="3 4"
+                    opacity={0.8}
+                    className={animations ? 'animate-spin-slow' : undefined}
+                  />
+                </>
+              )}
+              {pos.isMerge ? (
+                <>
+                  <circle cx={pos.cx} cy={pos.cy} r={7.5} fill={pos.color} opacity={0.2} />
+                  <circle
+                    cx={pos.cx}
+                    cy={pos.cy}
+                    r={5}
                     fill="var(--bg-canvas)"
                     stroke={pos.color}
                     strokeWidth={2.2}
                   />
-                  <circle cx={pos.cx} cy={pos.cy} r={2.3} fill={pos.color} />
+                  <circle cx={pos.cx} cy={pos.cy} r={2.1} fill={pos.color} />
                 </>
               ) : (
                 <circle
@@ -1025,6 +1256,51 @@ const StaticMetroGraphLayer = memo(function StaticMetroGraphLayer({
         })}
       </g>
     </>
+  );
+});
+
+const AvatarNodeOverlay = memo(function AvatarNodeOverlay({
+  nodePositions,
+  svgLeftOffset,
+  svgWidth,
+  svgHeight,
+  nodeStyle,
+}: {
+  nodePositions: PrecomputedNode[];
+  svgLeftOffset: number;
+  svgWidth: number;
+  svgHeight: number;
+  nodeStyle: GraphNodeStyle;
+}) {
+  return (
+    <div
+      data-testid="avatar-node-overlay"
+      style={{ left: svgLeftOffset, width: svgWidth, height: svgHeight }}
+      className="absolute top-0 pointer-events-none z-20"
+    >
+      {nodePositions.map((pos) => {
+        if (nodeStyle === 'avatars' && pos.isMerge) return null;
+        return (
+          <div
+            key={pos.sha}
+            style={{
+              left: pos.cx - 10,
+              top: pos.cy - 10,
+              boxShadow: '0 0 0 1.5px var(--bg-canvas)',
+            }}
+            className="absolute rounded-full"
+          >
+            <AuthorAvatar
+              name={pos.authorName}
+              email={pos.authorEmail}
+              size={20}
+              ringColor={pos.color}
+              ringWidth={2}
+            />
+          </div>
+        );
+      })}
+    </div>
   );
 });
 
@@ -1071,8 +1347,14 @@ const CommitRow = memo(function CommitRow({
       onMouseLeave={() => onHoverLeave(node.sha)}
       onClick={() => onSelect(node.sha)}
       onContextMenu={(e) => onContextMenu(e, node)}
-      style={{ height: rowHeight }}
-      className={`px-4 flex items-center cursor-pointer border-b border-subtle transition ${
+      style={{
+        height: rowHeight,
+        background: isSelected
+          ? `linear-gradient(90deg, ${color}18 0%, ${color}08 32%, transparent 72%)`
+          : undefined,
+        boxShadow: isSelected ? `inset 3px 0 0 ${color}` : undefined,
+      }}
+      className={`px-4 flex items-center cursor-pointer border-b border-subtle transition-colors duration-150 ${
         isSelected ? 'bg-selected' : 'hover:bg-hover'
       }`}
     >
@@ -1155,15 +1437,11 @@ const CommitRow = memo(function CommitRow({
       {/* Author */}
       {showAuthor && (
         <div className="w-28 hidden sm:flex items-center justify-end gap-1.5 px-2 min-w-0 shrink-0">
-          <span
-            style={{
-              backgroundColor: `${avatarColor(node.author_name)}20`,
-              color: avatarColor(node.author_name),
-            }}
-            className="w-[18px] h-[18px] rounded-full text-[9px] font-semibold inline-flex items-center justify-center shrink-0"
-          >
-            {getInitials(node.author_name)}
-          </span>
+          <AuthorAvatar
+            name={node.author_name}
+            email={node.author_email}
+            size={18}
+          />
           <span className="text-xs text-secondary truncate">{node.author_name}</span>
         </div>
       )}
@@ -1211,12 +1489,12 @@ function metroEdgePath(
   }
   const dy = y2 - y1;
   if (Math.abs(dy) <= rowHeight + 2) {
-    const c = dy * 0.58;
+    const c = dy * 0.62;
     return `M ${x1} ${y1} C ${x1} ${y1 + c}, ${x2} ${y2 - c}, ${x2} ${y2}`;
   }
 
   const step = Math.min(rowHeight, Math.abs(dy) * 0.5) * Math.sign(dy);
-  const c = step * 0.58;
+  const c = step * 0.62;
 
   if (edgeType === 'merge') {
     const yMid = y1 + step;

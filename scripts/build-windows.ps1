@@ -4,7 +4,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $WebDir = Join-Path $Root "web"
 $DistDir = Join-Path $Root "dist\releases"
-$Version = if ($env:GITTD_VERSION) { $env:GITTD_VERSION } else { "v0.5.2" }
+$Version = if ($env:GITTD_VERSION) { $env:GITTD_VERSION } else { "v0.5.3" }
 
 Write-Host "==> Building Git TD Desktop frontend in $WebDir"
 Push-Location $WebDir

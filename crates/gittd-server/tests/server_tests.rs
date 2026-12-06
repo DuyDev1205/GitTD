@@ -1047,3 +1047,102 @@ async fn ui_prefs_get_merge_and_disk_persistence() {
     assert_eq!(reloaded["diffLayout"], "split");
     assert_eq!(reloaded["inspectorFileView"], "tree");
 }
+
+#[tokio::test]
+async fn open_url_guards_and_provider_host_status_detection() {
+    let (app, token, tmp) = setup_test_app().await;
+
+    // 1. /api/v1/system/open-url rejects non-https and dangerous URLs
+    for bad in [
+        "http://gitlab.com",
+        "file:///C:/Windows/System32/calc.exe",
+        "javascript:alert(1)",
+        "https://gitlab.com/\rcalc",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/system/open-url")
+                    .header(header::HOST, "127.0.0.1:47831")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "url": bad }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "failed to reject {bad}");
+    }
+
+    // 2. Initialize a temp repo with a gitlab.com remote and verify host-status detection
+    let repo_dir = tmp.path().join("gitlab-repo");
+    let repo_str = gittd_core::clean_display_path(&repo_dir);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/init")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "path": repo_str }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/git/remote/add")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "repo": repo_str,
+                        "name": "origin",
+                        "url": "https://gitlab.com/team/apiapp.git"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let enc_repo = repo_str
+        .replace('%', "%25")
+        .replace(' ', "%20")
+        .replace(':', "%3A")
+        .replace('\\', "%5C")
+        .replace('/', "%2F");
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/providers/host-status?repo={enc_repo}"))
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let hs = read_json(resp).await;
+    let hosts = hs["active_repo_hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0]["host"], "gitlab.com");
+    assert_eq!(hosts[0]["provider"], "gitlab");
+    assert_eq!(hosts[0]["remote_name"], "origin");
+    assert!(hs["cli_available"]["git_credential"].is_boolean());
+    assert!(hs["cli_available"]["gh"].is_boolean());
+    assert!(hs["cli_available"]["glab"].is_boolean());
+}

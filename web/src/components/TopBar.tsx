@@ -326,52 +326,83 @@ export const TopBar = memo(function TopBar({
 
         {/* Right: Labeled Pills */}
         <div className="flex items-center gap-1.5 pb-1 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenIntegrations}
-            title="Integrations Hub (GitHub / GitLab / Bitbucket)"
-            className="h-7 px-2 rounded-md hover:bg-hover flex items-center gap-1.5 text-xs text-secondary hover:text-primary transition cursor-pointer"
-          >
-            <Users className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="hidden xl:inline font-medium">Accounts</span>
-            <span className="font-mono text-[11px] text-muted">{accounts.length}</span>
-          </button>
+          {(() => {
+            const connectedNames = Array.from(
+              new Set(
+                accounts.map((a) =>
+                  a.kind === 'github' ? 'GitHub' : a.kind === 'gitlab' ? 'GitLab' : 'Bitbucket',
+                ),
+              ),
+            );
+            const hasAccounts = accounts.length > 0;
+            const accountsTitle = hasAccounts
+              ? `Connected: ${connectedNames.join(', ')} — Open Integrations Hub`
+              : 'No Git providers connected — Click to connect GitHub / GitLab / Bitbucket';
+            const settingsTitle = hasAccounts
+              ? `Settings, Git Config & Shortcuts (Ctrl+,) • Connected: ${connectedNames.join(', ')}`
+              : 'Settings, Git Config & Shortcuts (Ctrl+,) • Connect GitLab / GitHub';
 
-          <button
-            type="button"
-            onClick={onOpenSecurity}
-            title="Security Center (Vault, SSH, GPG, Secret Guard, Audit)"
-            className={`h-7 px-2 rounded-md hover:bg-hover flex items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
-              secretFindingsCount > 0
-                ? 'text-rose-300'
-                : vaultUnlocked
-                  ? 'text-emerald-300'
-                  : 'text-secondary hover:text-primary'
-            }`}
-          >
-            {secretFindingsCount > 0 ? (
-              <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-            ) : vaultUnlocked ? (
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <Lock className="w-3.5 h-3.5 text-amber-400" />
-            )}
-            <span className="hidden xl:inline">Security</span>
-            {secretFindingsCount > 0 && (
-              <span className="font-mono text-[11px]">({secretFindingsCount})</span>
-            )}
-          </button>
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenIntegrations}
+                  title={accountsTitle}
+                  className="h-7 px-2 rounded-md hover:bg-hover flex items-center gap-1.5 text-xs text-secondary hover:text-primary transition cursor-pointer"
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      hasAccounts ? 'bg-emerald-400' : 'bg-amber-400/80'
+                    }`}
+                  />
+                  <Users className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="hidden xl:inline font-medium">Accounts</span>
+                  <span className="font-mono text-[11px] text-muted">{accounts.length}</span>
+                </button>
 
-          <button
-            type="button"
-            data-testid="topbar-settings-btn"
-            onClick={onOpenSettings}
-            title="Settings, Git Config & Shortcuts (Ctrl+,)"
-            className="h-7 px-2.5 rounded-md bg-card/70 border border-subtle hover:border-strong hover:bg-hover flex items-center gap-1.5 text-xs font-medium text-primary transition cursor-pointer"
-          >
-            <Settings className="w-3.5 h-3.5 text-indigo-400" />
-            <span className="hidden lg:inline">Settings</span>
-          </button>
+                <button
+                  type="button"
+                  onClick={onOpenSecurity}
+                  title="Security Center (Vault, SSH, GPG, Secret Guard, Audit)"
+                  className={`h-7 px-2 rounded-md hover:bg-hover flex items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
+                    secretFindingsCount > 0
+                      ? 'text-rose-300'
+                      : vaultUnlocked
+                        ? 'text-emerald-300'
+                        : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  {secretFindingsCount > 0 ? (
+                    <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+                  ) : vaultUnlocked ? (
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  )}
+                  <span className="hidden xl:inline">Security</span>
+                  {secretFindingsCount > 0 && (
+                    <span className="font-mono text-[11px]">({secretFindingsCount})</span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="topbar-settings-btn"
+                  onClick={onOpenSettings}
+                  title={settingsTitle}
+                  className="h-7 px-2.5 rounded-md bg-card/70 border border-subtle hover:border-strong hover:bg-hover flex items-center gap-1.5 text-xs font-medium text-primary transition cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5 text-indigo-400" />
+                  <span className="hidden lg:inline">Settings</span>
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      hasAccounts ? 'bg-emerald-400' : 'bg-amber-400/80'
+                    }`}
+                  />
+                </button>
+              </>
+            );
+          })()}
 
           <button
             type="button"

@@ -19,10 +19,12 @@ import type {
   GpgKeyItem,
   GraphResponse,
   HealthResponse,
+  ImportLocalProviderResponse,
   IssueItem,
   PickFolderResponse,
   PkceStart,
   ProviderAccount,
+  ProviderHostStatusResponse,
   ProviderKind,
   PullActionResponse,
   PullAndPushResponse,
@@ -722,6 +724,7 @@ class GitTdApiClient {
   async connectPat(req: {
     kind: ProviderKind;
     token: string;
+    username?: string;
     label?: string;
     base_url?: string;
   }): Promise<ProviderAccount> {
@@ -729,6 +732,29 @@ class GitTdApiClient {
       method: 'POST',
       body: JSON.stringify(req),
     });
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    await this.request('/api/v1/system/open-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+  }
+
+  async importLocalProvider(req: {
+    kind: ProviderKind;
+    base_url?: string;
+    label?: string;
+  }): Promise<ImportLocalProviderResponse> {
+    return this.request<ImportLocalProviderResponse>('/api/v1/providers/import-local', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  async getProviderHostStatus(repo?: string): Promise<ProviderHostStatusResponse> {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : '';
+    return this.request<ProviderHostStatusResponse>(`/api/v1/providers/host-status${qs}`);
   }
 
   async startGithubDeviceFlow(client_id: string, base_url?: string): Promise<DeviceCodeStart> {

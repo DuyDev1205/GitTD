@@ -10,7 +10,7 @@ use axum::extract::State;
 use axum::middleware;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::assets::static_asset_handler;
 use crate::error::ApiError;
@@ -79,6 +79,78 @@ async fn ui_prefs_post_handler(
     Ok(Json(serde_json::Value::Object(merged)))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct OpenExternalUrlRequest {
+    pub url: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpenExternalUrlResponse {
+    pub ok: bool,
+}
+
+pub fn validate_external_https_url(raw: &str) -> Result<String, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(|c| c == '\0' || c.is_control())
+    {
+        return Err(ApiError::bad_request(
+            "URL must be non-empty, <= 2048 chars, and free of control characters",
+        ));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| ApiError::bad_request("malformed URL"))?;
+    if parsed.scheme() != "https" || trimmed.starts_with("https:///") {
+        return Err(ApiError::bad_request(
+            "only https:// URLs with a valid host are permitted for external browser launch",
+        ));
+    }
+    if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
+        return Err(ApiError::bad_request("URL must contain a valid host"));
+    }
+    Ok(trimmed.to_string())
+}
+
+async fn open_external_url_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<OpenExternalUrlRequest>,
+) -> Result<Json<OpenExternalUrlResponse>, ApiError> {
+    let validated_url = validate_external_https_url(&req.url)?;
+
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("explorer.exe");
+        cmd.arg(&validated_url);
+        crate::hide_std_console_window(&mut cmd);
+        cmd.spawn()
+            .map_err(|e| ApiError::internal(format!("failed to open browser: {e}")))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&validated_url)
+            .spawn()
+            .map_err(|e| ApiError::internal(format!("failed to open browser: {e}")))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&validated_url)
+            .spawn()
+            .map_err(|e| ApiError::internal(format!("failed to open browser: {e}")))?;
+    }
+
+    state.record_audit(
+        "system.open_url",
+        "user",
+        &validated_url,
+        "success",
+        "Opened external HTTPS URL in system browser",
+    );
+    Ok(Json(OpenExternalUrlResponse { ok: true }))
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/health", get(health_handler))
@@ -87,6 +159,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/ui/prefs",
             get(ui_prefs_get_handler).post(ui_prefs_post_handler),
         )
+        .route("/system/open-url", post(open_external_url_handler))
         // Repositories
         .route("/repos", get(repos::list_repos))
         .route("/repos/open", post(repos::open_repo_handler))
@@ -162,6 +235,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/security/audit", get(security::audit_log_handler))
         // Providers Hub
         .route("/providers/accounts", get(providers::list_accounts_handler))
+        .route("/providers/host-status", get(providers::host_status_handler))
+        .route(
+            "/providers/import-local",
+            post(providers::import_local_provider_handler),
+        )
         .route("/providers/connect/pat", post(providers::connect_pat_handler))
         .route(
             "/providers/connect/github-device/start",
@@ -217,4 +295,32 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         ))
         .layer(middleware::from_fn(security_headers_middleware))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_https_url;
+
+    #[test]
+    fn validate_external_https_url_allows_token_urls_and_rejects_unsafe() {
+        let gitlab = "https://gitlab.com/-/user_settings/personal_access_tokens?name=Git%20TD&scopes=api,read_user,read_repository,write_repository";
+        let github = "https://github.com/settings/tokens/new?description=Git%20TD&scopes=repo,read:user,user:email";
+        assert_eq!(validate_external_https_url(gitlab).unwrap(), gitlab);
+        assert_eq!(validate_external_https_url(github).unwrap(), github);
+
+        for bad in [
+            "",
+            "http://gitlab.com",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "https://gitlab.com/\nwhoami",
+            "https:///missing-host",
+            &format!("https://gitlab.com/{}", "a".repeat(2040)),
+        ] {
+            assert!(
+                validate_external_https_url(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+    }
 }

@@ -16,7 +16,7 @@ import {
   hasTauriUpdater,
   type TauriUpdateProgress,
 } from './api/tauriUpdater';
-import { CommitGraph } from './components/CommitGraph';
+import { CommitGraph, DEFAULT_GRAPH_PREFS } from './components/CommitGraph';
 import { ConflictResolver } from './components/ConflictResolver';
 import { DiffViewer } from './components/DiffViewer';
 import { IntegrationsHub } from './components/IntegrationsHub';
@@ -40,6 +40,7 @@ import { WelcomeScreen } from './components/WelcomeScreen';
 import type {
   AppMode,
   CommitDetailResponse,
+  GraphPrefs,
   GraphResponse,
   HealthResponse,
   ProviderAccount,
@@ -120,6 +121,16 @@ export function App() {
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
     const raw = localStorage.getItem('gittd_auto_check_updates');
     return raw === null ? true : raw === 'true';
+  });
+
+  const [graphPrefs, setGraphPrefs] = useState<GraphPrefs>(() => {
+    try {
+      const raw = localStorage.getItem('gittd_graph_prefs');
+      if (raw) return { ...DEFAULT_GRAPH_PREFS, ...(JSON.parse(raw) as Partial<GraphPrefs>) };
+    } catch {
+      // ignore invalid stored prefs
+    }
+    return DEFAULT_GRAPH_PREFS;
   });
 
   const [pushRejected, setPushRejected] = useState<PushRejectedInfo | null>(null);
@@ -781,6 +792,14 @@ export function App() {
             localStorage.setItem('gittd_inspector_width', String(serverPrefs.inspectorWidth));
             setInspectorWidth(serverPrefs.inspectorWidth);
           }
+          if (serverPrefs.graphPrefs && typeof serverPrefs.graphPrefs === 'object') {
+            const mergedGraph = {
+              ...DEFAULT_GRAPH_PREFS,
+              ...(serverPrefs.graphPrefs as Partial<GraphPrefs>),
+            };
+            localStorage.setItem('gittd_graph_prefs', JSON.stringify(mergedGraph));
+            setGraphPrefs(mergedGraph);
+          }
         }
 
         await refreshGlobal();
@@ -1147,6 +1166,31 @@ export function App() {
 
   selectRepoActionRef.current = handleSelectRepo;
 
+  const handleChangeGraphPrefs = useCallback(
+    (updater: GraphPrefs | ((prev: GraphPrefs) => GraphPrefs)) => {
+      setGraphPrefs((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        localStorage.setItem('gittd_graph_prefs', JSON.stringify(next));
+        if (prefsHydratedRef.current) {
+          api.saveUiPrefs({ graphPrefs: next }).catch(() => {});
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleChangeNodeStyle = useCallback(
+    (style: NonNullable<GraphPrefs['nodeStyle']>) => {
+      handleChangeGraphPrefs((p) => ({
+        ...p,
+        nodeStyle: style,
+        avatarNodes: style !== 'dots',
+      }));
+    },
+    [handleChangeGraphPrefs],
+  );
+
   const handleOpenSettings = useCallback(() => setSettingsTab('general'), []);
   const handleToggleSidebar = useCallback(() => setShowSidebar((v) => !v), []);
   const handleToggleInspector = useCallback(() => setShowInspector((v) => !v), []);
@@ -1376,7 +1420,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.2');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.3');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -1684,6 +1728,8 @@ export function App() {
               inspectorMode={inspectorMode}
               search={search}
               branchFilter={branchFilter}
+              prefs={graphPrefs}
+              onChangePrefs={handleChangeGraphPrefs}
               onSearchChange={setSearch}
               onClearBranchFilter={handleClearBranchFilter}
               onToggleFocusBranch={handleToggleFocusBranch}
@@ -1865,6 +1911,8 @@ export function App() {
           initialTab={settingsTab}
           theme={theme}
           onChangeTheme={setTheme}
+          nodeStyle={graphPrefs.nodeStyle ?? 'avatars'}
+          onChangeNodeStyle={handleChangeNodeStyle}
           pullMode={pullMode}
           onChangePullMode={setPullMode}
           defaultCloneDir={defaultCloneDir}

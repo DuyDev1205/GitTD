@@ -4,6 +4,9 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
   Copy,
   Download,
   ExternalLink,
@@ -15,10 +18,12 @@ import {
   Plug,
   RefreshCw,
   Search,
+  Server,
   Settings,
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Terminal,
   Trash2,
   Unlock,
   X,
@@ -28,8 +33,10 @@ import type {
   DeviceCodeStart,
   GitConfigResponse,
   GitConfigScope,
+  GraphNodeStyle,
   PkceStart,
   ProviderAccount,
+  ProviderHostStatusResponse,
   ProviderKind,
   PullMode,
   RepoSummary,
@@ -40,6 +47,7 @@ import type {
   ThemeName,
   UpdateCheckResponse,
 } from '../types/api';
+import { AuthorAvatar } from './AuthorAvatar';
 import { ProviderGlyph } from './Logo';
 
 export type SettingsTab = 'general' | 'gitconfig' | 'connect' | 'shortcuts' | 'security';
@@ -48,6 +56,8 @@ interface SettingsModalProps {
   initialTab?: SettingsTab;
   theme: ThemeName;
   onChangeTheme: (theme: ThemeName) => void;
+  nodeStyle: GraphNodeStyle;
+  onChangeNodeStyle: (style: GraphNodeStyle) => void;
   pullMode: PullMode;
   onChangePullMode: (mode: PullMode) => void;
   defaultCloneDir: string;
@@ -75,13 +85,50 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-type ProviderPreset = 'github' | 'github_enterprise' | 'gitlab' | 'gitlab_self_hosted' | 'bitbucket';
-
-function presetToProviderKind(preset: ProviderPreset): ProviderKind {
-  if (preset === 'github_enterprise') return 'github';
-  if (preset === 'gitlab_self_hosted') return 'gitlab';
-  return preset;
+interface ProviderCardSpec {
+  kind: ProviderKind;
+  title: string;
+  host: string;
+  tokenUrl: string;
+  tokenHint: string;
+  scopesLabel: string;
+  cliLabel: string;
+  supportsSshTest: boolean;
 }
+
+const PROVIDER_CARDS: ProviderCardSpec[] = [
+  {
+    kind: 'github',
+    title: 'GitHub',
+    host: 'github.com',
+    tokenUrl: 'https://github.com/settings/tokens/new?description=Git%20TD&scopes=repo,read:user,user:email',
+    tokenHint: 'Generate classic token with repo, read:user, user:email',
+    scopesLabel: 'repo · read:user · user:email',
+    cliLabel: 'gh CLI / Git Cred',
+    supportsSshTest: true,
+  },
+  {
+    kind: 'gitlab',
+    title: 'GitLab',
+    host: 'gitlab.com',
+    tokenUrl:
+      'https://gitlab.com/-/user_settings/personal_access_tokens?name=Git%20TD&scopes=api,read_user,read_repository,write_repository',
+    tokenHint: 'Pre-filled name "Git TD" & api/read_user/repository scopes',
+    scopesLabel: 'api · read_user · read/write_repository',
+    cliLabel: 'glab CLI / Git Cred',
+    supportsSshTest: true,
+  },
+  {
+    kind: 'bitbucket',
+    title: 'Bitbucket',
+    host: 'bitbucket.org',
+    tokenUrl: 'https://bitbucket.org/account/settings/app-passwords/new',
+    tokenHint: 'Create an App Password with Repositories Read/Write & Account Read',
+    scopesLabel: 'repository:write · account:read',
+    cliLabel: 'Git Credential Mgr',
+    supportsSshTest: false,
+  },
+];
 
 const THEME_CARDS: Array<{
   id: ThemeName;
@@ -119,6 +166,8 @@ export function SettingsModal({
   initialTab = 'general',
   theme,
   onChangeTheme,
+  nodeStyle,
+  onChangeNodeStyle,
   pullMode,
   onChangePullMode,
   defaultCloneDir,
@@ -155,7 +204,6 @@ export function SettingsModal({
   const [configError, setConfigError] = useState<string | null>(null);
   const [configFilter, setConfigFilter] = useState('');
 
-  // Editable Git Config form fields
   const [userName, setUserName] = useState('');
   const [userEmail, setUserEmail] = useState('');
   const [defaultBranch, setDefaultBranch] = useState('');
@@ -169,25 +217,46 @@ export function SettingsModal({
   const [userSigningkey, setUserSigningkey] = useState('');
 
   // --- Connect State ---
-  const [providerPreset, setProviderPreset] = useState<ProviderPreset>('github');
-  const [authMode, setAuthMode] = useState<'pat' | 'device' | 'pkce'>('pat');
-  const [connLabel, setConnLabel] = useState('');
-  const [connBaseUrl, setConnBaseUrl] = useState('');
-  const [connToken, setConnToken] = useState('');
-  const [connClientId, setConnClientId] = useState('');
+  const [hostStatus, setHostStatus] = useState<ProviderHostStatusResponse | null>(null);
+  const [expandedCard, setExpandedCard] = useState<ProviderKind | null>(null);
+  const [showOAuthOnCard, setShowOAuthOnCard] = useState<ProviderKind | null>(null);
+  const [cardTokens, setCardTokens] = useState<Record<ProviderKind, string>>({
+    github: '',
+    gitlab: '',
+    bitbucket: '',
+  });
+  const [cardLabels, setCardLabels] = useState<Record<ProviderKind, string>>({
+    github: '',
+    gitlab: '',
+    bitbucket: '',
+  });
+  const [bitbucketUser, setBitbucketUser] = useState('');
+  const [cardBusy, setCardBusy] = useState<string | null>(null);
+  const [cardErrors, setCardErrors] = useState<Partial<Record<ProviderKind, string>>>({});
+  const [sshBadges, setSshBadges] = useState<Record<string, { success: boolean; output: string }>>({});
+  const [sshTestingHost, setSshTestingHost] = useState<string | null>(null);
+
+  // OAuth Device / PKCE on card
+  const [oauthClientId, setOauthClientId] = useState('');
   const [deviceStart, setDeviceStart] = useState<DeviceCodeStart | null>(null);
   const [pkceStart, setPkceStart] = useState<PkceStart | null>(null);
   const [pkceCode, setPkceCode] = useState('');
-  const [connBusy, setConnBusy] = useState(false);
-  const [connError, setConnError] = useState<string | null>(null);
-  const [auditChainValid, setAuditChainValid] = useState<boolean | null>(null);
+
+  // Self-hosted state
+  const [showSelfHosted, setShowSelfHosted] = useState(false);
+  const [selfKind, setSelfKind] = useState<'gitlab' | 'github'>('gitlab');
+  const [selfBaseUrl, setSelfBaseUrl] = useState('');
+  const [selfLabel, setSelfLabel] = useState('');
+  const [selfToken, setSelfToken] = useState('');
+  const [selfError, setSelfError] = useState<string | null>(null);
 
   // Quick SSH state
   const [sshName, setSshName] = useState('id_ed25519_gittd');
   const [sshComment, setSshComment] = useState('');
-  const [sshTestingHost, setSshTestingHost] = useState<string | null>(null);
-  const [sshTestResult, setSshTestResult] = useState<{ success: boolean; output: string } | null>(null);
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
+
+  // Security Audit Chain
+  const [auditChainValid, setAuditChainValid] = useState<boolean | null>(null);
 
   // Reorder busy state
   const [reordering, setReordering] = useState(false);
@@ -227,6 +296,11 @@ export function SettingsModal({
       } else {
         loadGitConfig(configScope);
       }
+    } else if (tab === 'connect') {
+      api
+        .getProviderHostStatus(activeRepo ?? undefined)
+        .then(setHostStatus)
+        .catch(() => {});
     } else if (tab === 'security') {
       api
         .getAuditLog(1)
@@ -294,108 +368,205 @@ export function SettingsModal({
     }
   };
 
-  const handleConnectPat = async () => {
-    if (!connToken.trim()) return;
-    setConnBusy(true);
-    setConnError(null);
-    const kind = presetToProviderKind(providerPreset);
+  // --- Connect Handlers ---
+
+  const handleOpenOneClickTokenBrowser = async (spec: ProviderCardSpec) => {
+    setExpandedCard(spec.kind);
+    setCardErrors((prev) => ({ ...prev, [spec.kind]: undefined }));
     try {
-      await api.connectPat({
-        kind,
-        token: connToken.trim(),
-        label: connLabel.trim() || undefined,
-        base_url: connBaseUrl.trim() || undefined,
-      });
-      setConnToken('');
-      setConnLabel('');
-      await onAccountsChanged();
-      onNotify('success', `Connected ${kind} account`);
-    } catch (e) {
-      setConnError(e instanceof Error ? e.message : 'Connection failed');
-    } finally {
-      setConnBusy(false);
+      await api.openExternalUrl(spec.tokenUrl);
+      onNotify('info', `Opened ${spec.title} token page — copy token & click Paste & Connect`);
+    } catch {
+      window.open(spec.tokenUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
-  const handleStartDeviceFlow = async () => {
-    setConnBusy(true);
-    setConnError(null);
+  const handleCardConnectToken = async (kind: ProviderKind, tokenOverride?: string) => {
+    const tokenVal = (tokenOverride ?? cardTokens[kind] ?? '').trim();
+    if (!tokenVal) {
+      setCardErrors((prev) => ({ ...prev, [kind]: 'Please paste a personal access token first.' }));
+      return;
+    }
+    setCardBusy(`pat-${kind}`);
+    setCardErrors((prev) => ({ ...prev, [kind]: undefined }));
     try {
-      const res = await api.startGithubDeviceFlow(
-        connClientId.trim() || 'Iv1.gittd_oauth',
-        connBaseUrl.trim() || undefined,
-      );
+      const acc = await api.connectPat({
+        kind,
+        token: tokenVal,
+        username: kind === 'bitbucket' && bitbucketUser.trim() ? bitbucketUser.trim() : undefined,
+        label: cardLabels[kind].trim() || undefined,
+      });
+      setCardTokens((prev) => ({ ...prev, [kind]: '' }));
+      setCardLabels((prev) => ({ ...prev, [kind]: '' }));
+      setExpandedCard(null);
+      await onAccountsChanged();
+      onNotify('success', `Connected ${acc.label} (@${acc.username})`);
+    } catch (e) {
+      setCardErrors((prev) => ({
+        ...prev,
+        [kind]: e instanceof Error ? e.message : 'Connection failed',
+      }));
+    } finally {
+      setCardBusy(null);
+    }
+  };
+
+  const handlePasteAndConnect = async (kind: ProviderKind) => {
+    setCardErrors((prev) => ({ ...prev, [kind]: undefined }));
+    try {
+      const clip = (await navigator.clipboard.readText()).trim();
+      if (!clip) {
+        setCardErrors((prev) => ({
+          ...prev,
+          [kind]: 'Clipboard is empty — copy your token from the browser first.',
+        }));
+        return;
+      }
+      setCardTokens((prev) => ({ ...prev, [kind]: clip }));
+      await handleCardConnectToken(kind, clip);
+    } catch {
+      setCardErrors((prev) => ({
+        ...prev,
+        [kind]: 'Clipboard access blocked — paste your token manually into the input below.',
+      }));
+    }
+  };
+
+  const handleImportLocal = async (kind: ProviderKind, baseUrl?: string, customLabel?: string) => {
+    setCardBusy(`import-${kind}`);
+    setCardErrors((prev) => ({ ...prev, [kind]: undefined }));
+    setSelfError(null);
+    try {
+      const res = await api.importLocalProvider({
+        kind,
+        base_url: baseUrl?.trim() || undefined,
+        label: customLabel?.trim() || undefined,
+      });
+      setExpandedCard(null);
+      await onAccountsChanged();
+      onNotify('success', `Imported @${res.account.username} from ${res.source}`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'No valid local credential found';
+      if (baseUrl) setSelfError(msg);
+      else setCardErrors((prev) => ({ ...prev, [kind]: msg }));
+    } finally {
+      setCardBusy(null);
+    }
+  };
+
+  const handleTestCardSsh = async (host: string) => {
+    setSshTestingHost(host);
+    try {
+      const res = await api.testSshHost(host);
+      setSshBadges((prev) => ({ ...prev, [host]: res }));
+      if (res.success) onNotify('success', `SSH verified for ${host}`);
+      else onNotify('info', res.output || `SSH test for ${host} returned non-zero`);
+    } catch (e) {
+      setSshBadges((prev) => ({
+        ...prev,
+        [host]: { success: false, output: e instanceof Error ? e.message : 'SSH test failed' },
+      }));
+    } finally {
+      setSshTestingHost(null);
+    }
+  };
+
+  const handleStartDeviceFlow = async (kind: ProviderKind) => {
+    setCardBusy(`oauth-${kind}`);
+    setCardErrors((prev) => ({ ...prev, [kind]: undefined }));
+    try {
+      const res = await api.startGithubDeviceFlow(oauthClientId.trim() || 'Iv1.gittd_oauth');
       setDeviceStart(res);
     } catch (e) {
-      setConnError(e instanceof Error ? e.message : 'Failed to start device flow');
+      setCardErrors((prev) => ({
+        ...prev,
+        [kind]: e instanceof Error ? e.message : 'Failed to start device flow',
+      }));
     } finally {
-      setConnBusy(false);
+      setCardBusy(null);
     }
   };
 
   const handlePollDeviceFlow = async () => {
     if (!deviceStart) return;
-    setConnBusy(true);
-    setConnError(null);
+    setCardBusy('oauth-github');
     try {
       const res = await api.pollGithubDeviceFlow(
-        connClientId.trim() || 'Iv1.gittd_oauth',
+        oauthClientId.trim() || 'Iv1.gittd_oauth',
         deviceStart.device_code,
-        connBaseUrl.trim() || undefined,
-        connLabel.trim() || undefined,
+        undefined,
+        cardLabels.github.trim() || undefined,
       );
       if (res.status === 'authorized') {
         setDeviceStart(null);
+        setShowOAuthOnCard(null);
+        setExpandedCard(null);
         await onAccountsChanged();
-        onNotify('success', 'Authorized GitHub account via OAuth Device Flow');
+        onNotify('success', 'Authorized GitHub via OAuth Device Flow');
       } else {
-        setConnError(`Status: ${res.status}`);
+        setCardErrors((prev) => ({ ...prev, github: `OAuth status: ${res.status}` }));
       }
     } catch (e) {
-      setConnError(e instanceof Error ? e.message : 'Device polling failed');
+      setCardErrors((prev) => ({
+        ...prev,
+        github: e instanceof Error ? e.message : 'Device polling failed',
+      }));
     } finally {
-      setConnBusy(false);
+      setCardBusy(null);
     }
   };
 
   const handleStartPkce = async () => {
-    setConnError(null);
+    setCardErrors((prev) => ({ ...prev, gitlab: undefined }));
     try {
       const redirect = `${window.location.origin}/oauth/callback`;
       const res = await api.startGitlabPkce(
-        connClientId.trim() || 'gittd-gitlab-client',
+        oauthClientId.trim() || 'gittd-gitlab-client',
         redirect,
-        connBaseUrl.trim() || undefined,
       );
       setPkceStart(res);
     } catch (e) {
-      setConnError(e instanceof Error ? e.message : 'Failed to start GitLab PKCE');
+      setCardErrors((prev) => ({
+        ...prev,
+        gitlab: e instanceof Error ? e.message : 'Failed to start GitLab PKCE',
+      }));
     }
   };
 
   const handleExchangePkce = async () => {
     if (!pkceStart || !pkceCode.trim()) return;
-    setConnBusy(true);
-    setConnError(null);
+    setCardBusy('oauth-gitlab');
     try {
       await api.exchangeGitlabPkce({
-        client_id: connClientId.trim() || 'gittd-gitlab-client',
+        client_id: oauthClientId.trim() || 'gittd-gitlab-client',
         code: pkceCode.trim(),
         state: pkceStart.state,
         redirect_uri: pkceStart.redirect_uri || `${window.location.origin}/oauth/callback`,
-        base_url: connBaseUrl.trim() || undefined,
-        label: connLabel.trim() || undefined,
+        label: cardLabels.gitlab.trim() || undefined,
       });
       setPkceStart(null);
       setPkceCode('');
+      setShowOAuthOnCard(null);
+      setExpandedCard(null);
       await onAccountsChanged();
-      onNotify('success', 'Connected GitLab account via PKCE');
+      onNotify('success', 'Connected GitLab via OAuth PKCE');
     } catch (e) {
-      setConnError(e instanceof Error ? e.message : 'PKCE exchange failed');
+      setCardErrors((prev) => ({
+        ...prev,
+        gitlab: e instanceof Error ? e.message : 'PKCE exchange failed',
+      }));
     } finally {
-      setConnBusy(false);
+      setCardBusy(null);
     }
   };
+
+  const selfHostedTokenUrl = useMemo(() => {
+    const clean = selfBaseUrl.trim().replace(/\/+$/, '');
+    if (!clean || !clean.startsWith('https://')) return null;
+    return selfKind === 'gitlab'
+      ? `${clean}/-/user_settings/personal_access_tokens?name=Git%20TD&scopes=api,read_user,read_repository,write_repository`
+      : `${clean}/settings/tokens/new?description=Git%20TD&scopes=repo,read:user,user:email`;
+  }, [selfBaseUrl, selfKind]);
 
   const activeModLabel =
     shortcutPrefs.repoSwitchModifier === 'alt'
@@ -404,10 +575,29 @@ export function SettingsModal({
         ? 'Ctrl+Shift'
         : 'Ctrl';
 
-  const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
+  const navItems: Array<{
+    id: SettingsTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: React.ReactNode;
+  }> = [
     { id: 'general', label: 'General & Theme', icon: <Palette className="w-4 h-4" /> },
     { id: 'gitconfig', label: 'Git Config', icon: <Sliders className="w-4 h-4" /> },
-    { id: 'connect', label: 'Connect', icon: <Plug className="w-4 h-4" /> },
+    {
+      id: 'connect',
+      label: 'Connect',
+      icon: <Plug className="w-4 h-4" />,
+      badge:
+        accounts.length > 0 ? (
+          <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-mono text-[10px] leading-none">
+            {accounts.length}
+          </span>
+        ) : (
+          <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[9.5px] leading-none">
+            None
+          </span>
+        ),
+    },
     { id: 'shortcuts', label: 'Shortcuts & Tabs', icon: <Keyboard className="w-4 h-4" /> },
     { id: 'security', label: 'Security & Updates', icon: <ShieldCheck className="w-4 h-4" /> },
   ];
@@ -420,7 +610,7 @@ export function SettingsModal({
       <div
         data-testid="settings-modal"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl h-[82vh] rounded-xl bg-panel border border-strong shadow-elevated flex flex-col overflow-hidden animate-modal-pop"
+        className="w-full max-w-4xl h-[84vh] rounded-xl bg-panel border border-strong shadow-elevated flex flex-col overflow-hidden animate-modal-pop"
       >
         {/* Header */}
         <div className="h-12 px-4 bg-card border-b border-subtle flex items-center justify-between shrink-0">
@@ -443,7 +633,7 @@ export function SettingsModal({
         {/* 2-Pane Body */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
           {/* Left Navigation */}
-          <nav className="w-52 bg-panel border-r border-subtle p-2.5 space-y-1 shrink-0 overflow-y-auto">
+          <nav className="w-56 bg-panel border-r border-subtle p-2.5 space-y-1 shrink-0 overflow-y-auto">
             {navItems.map((item) => {
               const active = tab === item.id;
               return (
@@ -452,14 +642,17 @@ export function SettingsModal({
                   type="button"
                   data-testid={`settings-tab-${item.id}`}
                   onClick={() => setTab(item.id)}
-                  className={`w-full px-3 py-2 rounded-lg flex items-center gap-2.5 text-xs font-medium transition cursor-pointer ${
+                  className={`w-full px-3 py-2 rounded-lg flex items-center justify-between gap-2 text-xs font-medium transition cursor-pointer ${
                     active
-                      ? 'bg-selected text-primary border border-strong'
+                      ? 'bg-selected text-primary border border-strong shadow-xs'
                       : 'text-secondary hover:bg-hover hover:text-primary border border-transparent'
                   }`}
                 >
-                  <span className={active ? 'text-indigo-400' : 'text-muted'}>{item.icon}</span>
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span className={active ? 'text-indigo-400' : 'text-muted'}>{item.icon}</span>
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge}
                 </button>
               );
             })}
@@ -503,6 +696,42 @@ export function SettingsModal({
                           </div>
                           <div className="text-xs font-semibold text-primary">{card.name}</div>
                           <div className="text-[11px] text-muted mt-0.5">{card.desc}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Graph Node Style (synced with Columns popover) */}
+                <div className="pt-4 border-t border-subtle space-y-2.5">
+                  <div>
+                    <h3 className="text-sm font-semibold text-primary">Commit Graph Nodes</h3>
+                    <p className="text-xs text-muted mt-0.5">
+                      Choose between GitKraken-style circular author avatars or classic rail dots.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        ['avatars', 'Author Avatars', 'Avatars on commits, jewel dots on merges'],
+                        ['avatars-all', 'All Avatars', 'Circular author avatars on every commit'],
+                        ['dots', 'Classic Dots', 'Minimalist colored rail dots'],
+                      ] as const
+                    ).map(([styleId, title, desc]) => {
+                      const active = nodeStyle === styleId;
+                      return (
+                        <button
+                          key={styleId}
+                          type="button"
+                          onClick={() => onChangeNodeStyle(styleId)}
+                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                            active
+                              ? 'bg-card border-indigo-400/60 text-primary'
+                              : 'bg-panel border-subtle text-secondary hover:border-strong'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold">{title}</div>
+                          <div className="text-[10.5px] text-muted mt-0.5 leading-snug">{desc}</div>
                         </button>
                       );
                     })}
@@ -643,7 +872,6 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {/* Identity Section */}
                 <div className="p-4 rounded-xl bg-panel border border-subtle space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-secondary">
@@ -693,7 +921,6 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                {/* Workflow & Signing Settings */}
                 <div className="p-4 rounded-xl bg-panel border border-subtle space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-secondary">
@@ -844,7 +1071,6 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                {/* All Config Entries Table */}
                 <div className="rounded-xl bg-panel border border-subtle overflow-hidden">
                   <div className="px-4 py-2.5 border-b border-subtle flex items-center justify-between gap-3">
                     <span className="text-xs font-semibold text-primary">
@@ -884,304 +1110,629 @@ export function SettingsModal({
               </div>
             )}
 
-            {/* TAB 3: CONNECT (GitHub, GitLab, Bitbucket & SSH) */}
+            {/* TAB 3: CONNECT (REDESIGNED AT-A-GLANCE + 1-CLICK CONNECT) */}
             {tab === 'connect' && (
-              <div className="space-y-6 max-w-3xl">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div>
-                    <h2 className="text-sm font-semibold text-primary">
-                      Git Hosts &amp; Accounts
-                    </h2>
-                    <p className="text-xs text-muted mt-0.5">
-                      Connect GitHub, GitLab, Bitbucket, or self-hosted instances to browse repos, PRs/MRs, and CI.
-                    </p>
+              <div data-testid="settings-connect-panel" className="space-y-5 max-w-3xl">
+                {/* Header + Top At-a-Glance Provider Status Bar */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-primary">
+                        Git Providers &amp; Quick Connect
+                      </h2>
+                      <p className="text-xs text-muted mt-0.5">
+                        See your connection status at a glance and link GitHub, GitLab, or Bitbucket in one click.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenIntegrations('repos');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-card border border-subtle hover:border-strong text-xs font-medium text-cyan-300 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Integrations Hub
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenIntegrations('repos');
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-card border border-subtle hover:border-strong text-xs font-medium text-cyan-300 flex items-center gap-1.5 cursor-pointer"
+
+                  {/* At-a-Glance Provider Status Bar */}
+                  <div
+                    data-testid="provider-status-summary"
+                    className="p-2.5 rounded-xl bg-panel border border-subtle flex items-center justify-between flex-wrap gap-2"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    Browse Repos &amp; PRs
-                  </button>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {PROVIDER_CARDS.map((spec) => {
+                        const kindAccounts = accounts.filter((a) => a.kind === spec.kind);
+                        const isConn = kindAccounts.length > 0;
+                        return (
+                          <button
+                            key={spec.kind}
+                            type="button"
+                            data-testid={`status-pill-${spec.kind}`}
+                            onClick={() => {
+                              if (!isConn) setExpandedCard(spec.kind);
+                            }}
+                            className={`px-2.5 py-1 rounded-full border text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                              isConn
+                                ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-300'
+                                : 'bg-card border-subtle text-muted hover:text-primary hover:border-strong'
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isConn ? 'bg-emerald-400' : 'bg-amber-400/75'
+                              }`}
+                            />
+                            <ProviderGlyph kind={spec.kind} className="w-3.5 h-3.5" />
+                            <span>{spec.title}</span>
+                            <span className="text-[10.5px] opacity-85">
+                              {isConn ? `Connected (${kindAccounts.length})` : 'Not connected'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {hostStatus && hostStatus.active_repo_hosts.length > 0 && (
+                      <span className="text-[11px] font-mono text-cyan-300">
+                        Active remote: {hostStatus.active_repo_hosts[0].host}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
-                {/* Connected Accounts List */}
-                <div className="rounded-xl bg-panel border border-subtle overflow-hidden">
-                  <div className="px-4 py-2.5 border-b border-subtle text-xs font-semibold text-primary">
-                    Connected Accounts ({accounts.length})
-                  </div>
-                  {accounts.length === 0 ? (
-                    <div className="p-5 text-center text-xs text-muted">
-                      No accounts connected yet. Add GitHub, GitLab, or Bitbucket below.
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-subtle">
-                      {accounts.map((acc) => (
-                        <div
-                          key={acc.id}
-                          className="px-4 py-2.5 flex items-center justify-between gap-3"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <ProviderGlyph kind={acc.kind} className="w-4 h-4 shrink-0" />
+                {/* 3 Dedicated First-Class Provider Cards */}
+                <div className="space-y-3">
+                  {PROVIDER_CARDS.map((spec) => {
+                    const kindAccounts = accounts.filter((a) => a.kind === spec.kind);
+                    const isConnected = kindAccounts.length > 0;
+                    const isExpanded = expandedCard === spec.kind;
+                    const isUsedByActiveRepo = Boolean(
+                      hostStatus?.active_repo_hosts.some(
+                        (h) => h.provider === spec.kind || h.host.toLowerCase().includes(spec.host),
+                      ),
+                    );
+                    const sshInfo = sshBadges[spec.host];
+                    const err = cardErrors[spec.kind];
+
+                    return (
+                      <div
+                        key={spec.kind}
+                        data-testid={`provider-card-${spec.kind}`}
+                        className={`rounded-xl border transition overflow-hidden ${
+                          isConnected
+                            ? 'bg-panel border-emerald-500/35'
+                            : isUsedByActiveRepo
+                              ? 'bg-panel border-cyan-500/45'
+                              : 'bg-panel border-subtle'
+                        }`}
+                      >
+                        {/* Card Header */}
+                        <div className="p-4 flex items-center justify-between flex-wrap gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-card border border-subtle flex items-center justify-center shrink-0">
+                              <ProviderGlyph kind={spec.kind} className="w-5 h-5" />
+                            </div>
                             <div className="min-w-0">
-                              <div className="text-xs font-semibold text-primary truncate">
-                                {acc.label}
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-semibold text-primary">
+                                  {spec.title}
+                                </span>
+                                <span className="text-[11px] font-mono text-muted">
+                                  {spec.host}
+                                </span>
+                                {isUsedByActiveRepo && (
+                                  <span
+                                    data-testid={`active-repo-badge-${spec.kind}`}
+                                    className="px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-[10.5px] font-medium text-cyan-300"
+                                  >
+                                    Used by active repo
+                                  </span>
+                                )}
+                                {sshInfo?.success && (
+                                  <span
+                                    data-testid={`ssh-ok-${spec.kind}`}
+                                    title={sshInfo.output}
+                                    className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-[10.5px] font-mono text-emerald-300"
+                                  >
+                                    SSH ✓
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-[11px] font-mono text-muted truncate">
-                                @{acc.username} · {acc.base_url || acc.kind}
+                              <div className="text-[11px] text-muted mt-0.5">
+                                {spec.scopesLabel}
                               </div>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                onOpenIntegrations('repos');
-                              }}
-                              className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-strong text-[11px] text-secondary hover:text-primary cursor-pointer"
-                            >
-                              Repos / PRs
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await api.disconnectAccount(acc.id);
-                                await onAccountsChanged();
-                                onNotify('info', `Disconnected ${acc.label}`);
-                              }}
-                              title="Disconnect account"
-                              className="p-1.5 rounded-md hover:bg-hover text-muted hover:text-rose-400 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+
+                          {/* Status Pill + Primary Action */}
+                          <div className="flex items-center gap-2 flex-wrap shrink-0">
+                            {isConnected ? (
+                              <span
+                                data-testid={`card-status-${spec.kind}`}
+                                className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-xs font-semibold text-emerald-300 flex items-center gap-1.5"
+                              >
+                                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                                Connected
+                              </span>
+                            ) : (
+                              <span
+                                data-testid={`card-status-${spec.kind}`}
+                                className="px-2.5 py-1 rounded-full bg-amber-500/12 border border-amber-400/35 text-xs font-medium text-amber-300 flex items-center gap-1.5"
+                              >
+                                <span className="w-2 h-2 rounded-full bg-amber-400/80" />
+                                Not Connected
+                              </span>
+                            )}
+
+                            {spec.supportsSshTest && (
+                              <button
+                                type="button"
+                                disabled={sshTestingHost === spec.host}
+                                onClick={() => handleTestCardSsh(spec.host)}
+                                className="px-2.5 py-1.5 rounded-lg bg-card border border-subtle hover:border-strong text-[11px] font-mono text-secondary hover:text-primary cursor-pointer"
+                              >
+                                {sshTestingHost === spec.host ? 'Testing...' : 'Test SSH'}
+                              </button>
+                            )}
+
+                            {isConnected && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedCard((curr) =>
+                                    curr === spec.kind ? null : spec.kind,
+                                  )
+                                }
+                                className="px-2.5 py-1.5 rounded-lg bg-card border border-subtle hover:border-strong text-xs font-medium text-secondary hover:text-primary cursor-pointer"
+                              >
+                                {isExpanded ? 'Close' : 'Add Another'}
+                              </button>
+                            )}
                           </div>
                         </div>
-                      ))}
-                    </div>
-                  )}
+
+                        {/* Connected Account Rows */}
+                        {isConnected && (
+                          <div className="border-t border-subtle bg-canvas/50 divide-y divide-subtle">
+                            {kindAccounts.map((acc) => (
+                              <div
+                                key={acc.id}
+                                className="px-4 py-2.5 flex items-center justify-between gap-3"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <AuthorAvatar
+                                    name={acc.username || acc.label}
+                                    email={acc.email}
+                                    size={24}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-primary truncate">
+                                      {acc.label}
+                                    </div>
+                                    <div className="text-[11px] font-mono text-muted truncate">
+                                      @{acc.username} · {acc.host} · {acc.auth_method.toUpperCase()}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onClose();
+                                      onOpenIntegrations('repos');
+                                    }}
+                                    className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-strong text-[11px] font-medium text-cyan-300 cursor-pointer"
+                                  >
+                                    Browse Repos
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await api.disconnectAccount(acc.id);
+                                      await onAccountsChanged();
+                                      onNotify('info', `Disconnected ${acc.label}`);
+                                    }}
+                                    title="Disconnect account"
+                                    className="px-2 py-1 rounded-md bg-card border border-subtle hover:border-rose-500/40 text-[11px] text-muted hover:text-rose-300 flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    Disconnect
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Not Connected Action Bar (visible directly on card!) */}
+                        {!isConnected && (
+                          <div className="px-4 pb-3.5 flex items-center justify-between flex-wrap gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <button
+                                type="button"
+                                data-testid={`connect-1click-${spec.kind}`}
+                                onClick={() => handleOpenOneClickTokenBrowser(spec)}
+                                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                Connect {spec.title} →
+                              </button>
+
+                              <button
+                                type="button"
+                                data-testid={`import-local-${spec.kind}`}
+                                disabled={cardBusy === `import-${spec.kind}`}
+                                onClick={() => handleImportLocal(spec.kind)}
+                                className="px-3 py-1.5 rounded-lg bg-card border border-subtle hover:border-cyan-400/50 text-xs font-medium text-primary flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                              >
+                                <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                                {cardBusy === `import-${spec.kind}`
+                                  ? 'Importing...'
+                                  : `Import Local Git / CLI`}
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedCard((curr) => (curr === spec.kind ? null : spec.kind))
+                              }
+                              className="text-[11px] text-secondary hover:text-primary underline cursor-pointer"
+                            >
+                              {isExpanded ? 'Hide token input' : 'Paste token manually'}
+                            </button>
+                          </div>
+                        )}
+
+                        {/* SSH failure info */}
+                        {sshInfo && !sshInfo.success && (
+                          <div className="mx-4 mb-3 px-3 py-1.5 rounded-lg bg-amber-950/50 border border-amber-500/35 text-[11px] font-mono text-amber-200">
+                            {sshInfo.output}
+                          </div>
+                        )}
+
+                        {/* Inline Quick Finish Strip */}
+                        {isExpanded && (
+                          <div
+                            data-testid={`quick-finish-${spec.kind}`}
+                            className="border-t border-subtle bg-canvas/70 p-4 space-y-3"
+                          >
+                            <div className="flex items-center justify-between flex-wrap gap-2">
+                              <div className="text-xs text-secondary">
+                                <span className="font-semibold text-primary">Quick Finish:</span>{' '}
+                                1. Create token ({spec.tokenHint}) → 2. Copy → 3. Click{' '}
+                                <span className="text-emerald-300 font-medium">Paste &amp; Connect</span>
+                              </div>
+                              {(spec.kind === 'github' || spec.kind === 'gitlab') && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setShowOAuthOnCard((curr) =>
+                                      curr === spec.kind ? null : spec.kind,
+                                    )
+                                  }
+                                  className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
+                                >
+                                  {showOAuthOnCard === spec.kind
+                                    ? 'Use Token Instead'
+                                    : spec.kind === 'github'
+                                      ? 'Or OAuth Device Flow'
+                                      : 'Or OAuth PKCE'}
+                                </button>
+                              )}
+                            </div>
+
+                            {err && (
+                              <div className="px-3 py-1.5 rounded-lg bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
+                                {err}
+                              </div>
+                            )}
+
+                            {showOAuthOnCard === spec.kind ? (
+                              spec.kind === 'github' ? (
+                                <div className="space-y-2">
+                                  <div className="flex gap-2">
+                                    <input
+                                      type="text"
+                                      value={oauthClientId}
+                                      onChange={(e) => setOauthClientId(e.target.value)}
+                                      placeholder="GitHub OAuth App Client ID"
+                                      className="flex-1 px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs font-mono text-primary"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={cardBusy === 'oauth-github'}
+                                      onClick={() => handleStartDeviceFlow('github')}
+                                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                                    >
+                                      Start Device Flow
+                                    </button>
+                                  </div>
+                                  {deviceStart && (
+                                    <div className="p-2.5 rounded-lg bg-card border border-subtle flex items-center justify-between gap-3 text-xs">
+                                      <div>
+                                        Code:{' '}
+                                        <span className="font-mono font-bold text-emerald-300">
+                                          {deviceStart.user_code}
+                                        </span>{' '}
+                                        at{' '}
+                                        <a
+                                          href={deviceStart.verification_uri}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="text-cyan-300 underline"
+                                        >
+                                          {deviceStart.verification_uri}
+                                        </a>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={cardBusy === 'oauth-github'}
+                                        onClick={handlePollDeviceFlow}
+                                        className="px-3 py-1 rounded bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                                      >
+                                        Verify Authorization
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="space-y-2">
+                                  <div className="flex gap-2">
+                                    <input
+                                      type="text"
+                                      value={oauthClientId}
+                                      onChange={(e) => setOauthClientId(e.target.value)}
+                                      placeholder="GitLab OAuth Application Client ID"
+                                      className="flex-1 px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs font-mono text-primary"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={handleStartPkce}
+                                      className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                                    >
+                                      Generate Auth URL
+                                    </button>
+                                  </div>
+                                  {pkceStart && (
+                                    <div className="p-2.5 rounded-lg bg-card border border-subtle space-y-2 text-xs">
+                                      <a
+                                        href={pkceStart.authorize_url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-cyan-300 underline break-all block"
+                                      >
+                                        Open GitLab Authorize URL →
+                                      </a>
+                                      <div className="flex gap-2">
+                                        <input
+                                          type="text"
+                                          value={pkceCode}
+                                          onChange={(e) => setPkceCode(e.target.value)}
+                                          placeholder="Paste ?code=... here"
+                                          className="flex-1 px-2.5 py-1 rounded bg-input border border-subtle font-mono text-primary"
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={cardBusy === 'oauth-gitlab' || !pkceCode.trim()}
+                                          onClick={handleExchangePkce}
+                                          className="px-3 py-1 rounded bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                                        >
+                                          Exchange
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            ) : (
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <input
+                                    type="text"
+                                    value={cardLabels[spec.kind]}
+                                    onChange={(e) =>
+                                      setCardLabels((prev) => ({
+                                        ...prev,
+                                        [spec.kind]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder={`Label (e.g. ${spec.title} Work)`}
+                                    className="px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs text-primary"
+                                  />
+                                  {spec.kind === 'bitbucket' && (
+                                    <input
+                                      type="text"
+                                      value={bitbucketUser}
+                                      onChange={(e) => setBitbucketUser(e.target.value)}
+                                      placeholder="Bitbucket username (for App Password)"
+                                      className="px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs text-primary"
+                                    />
+                                  )}
+                                </div>
+                                <div className="flex gap-2 flex-wrap sm:flex-nowrap">
+                                  <input
+                                    type="password"
+                                    data-testid={`token-input-${spec.kind}`}
+                                    value={cardTokens[spec.kind]}
+                                    onChange={(e) =>
+                                      setCardTokens((prev) => ({
+                                        ...prev,
+                                        [spec.kind]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder={`Paste ${spec.title} token here...`}
+                                    className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs font-mono text-primary focus:border-strong focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    data-testid={`paste-connect-${spec.kind}`}
+                                    disabled={cardBusy === `pat-${spec.kind}`}
+                                    onClick={() => handlePasteAndConnect(spec.kind)}
+                                    className="px-3 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-400/45 hover:bg-cyan-500/30 text-cyan-200 font-semibold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
+                                  >
+                                    <ClipboardPaste className="w-3.5 h-3.5" />
+                                    Paste &amp; Connect
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`submit-token-${spec.kind}`}
+                                    disabled={
+                                      cardBusy === `pat-${spec.kind}` || !cardTokens[spec.kind].trim()
+                                    }
+                                    onClick={() => handleCardConnectToken(spec.kind)}
+                                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-semibold text-xs shrink-0 cursor-pointer"
+                                  >
+                                    {cardBusy === `pat-${spec.kind}` ? 'Connecting...' : 'Connect'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
 
-                {/* Add Account Card */}
-                <div className="p-4 rounded-xl bg-panel border border-subtle space-y-3">
-                  <div className="text-xs font-semibold text-primary">Add Provider Connection</div>
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-                    {(
-                      [
-                        ['github', 'GitHub'],
-                        ['github_enterprise', 'GitHub Ent.'],
-                        ['gitlab', 'GitLab'],
-                        ['gitlab_self_hosted', 'GitLab Self'],
-                        ['bitbucket', 'Bitbucket'],
-                      ] as const
-                    ).map(([k, title]) => (
-                        <button
-                          key={k}
-                          type="button"
-                          onClick={() => {
-                            setProviderPreset(k);
-                            setAuthMode('pat');
-                            setConnError(null);
-                          }}
-                          className={`px-2 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
-                            providerPreset === k
-                              ? 'bg-card border-cyan-500/50 text-cyan-300'
-                              : 'bg-canvas border-subtle text-secondary hover:text-primary'
-                          }`}
-                        >
-                          <ProviderGlyph kind={presetToProviderKind(k)} className="w-3.5 h-3.5" />
-                          <span>{title}</span>
-                        </button>
-                      ))}
-                  </div>
-
-                  {/* Auth Flow Tabs */}
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setAuthMode('pat')}
-                      className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                        authMode === 'pat'
-                          ? 'bg-card text-primary font-medium'
-                          : 'text-muted hover:text-primary'
-                      }`}
-                    >
-                      Personal Access Token
-                    </button>
-                    {(providerPreset === 'github' || providerPreset === 'github_enterprise') && (
-                      <button
-                        type="button"
-                        onClick={() => setAuthMode('device')}
-                        className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                          authMode === 'device'
-                            ? 'bg-card text-primary font-medium'
-                            : 'text-muted hover:text-primary'
-                        }`}
-                      >
-                        OAuth Device Flow
-                      </button>
-                    )}
-                    {(providerPreset === 'gitlab' || providerPreset === 'gitlab_self_hosted') && (
-                      <button
-                        type="button"
-                        onClick={() => setAuthMode('pkce')}
-                        className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                          authMode === 'pkce'
-                            ? 'bg-card text-primary font-medium'
-                            : 'text-muted hover:text-primary'
-                        }`}
-                      >
-                        OAuth PKCE
-                      </button>
-                    )}
-                  </div>
-
-                  {connError && (
-                    <div className="px-3 py-1.5 rounded bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
-                      {connError}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <input
-                      type="text"
-                      value={connLabel}
-                      onChange={(e) => setConnLabel(e.target.value)}
-                      placeholder="Account label (e.g. Work, Personal)"
-                      className="px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs text-primary"
-                    />
-                    {(providerPreset === 'github_enterprise' || providerPreset === 'gitlab_self_hosted') && (
-                      <input
-                        type="url"
-                        value={connBaseUrl}
-                        onChange={(e) => setConnBaseUrl(e.target.value)}
-                        placeholder="https://git.company.com"
-                        className="px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs font-mono text-primary"
-                      />
-                    )}
-                  </div>
-
-                  {authMode === 'pat' && (
-                    <div className="flex gap-2">
-                      <input
-                        type="password"
-                        value={connToken}
-                        onChange={(e) => setConnToken(e.target.value)}
-                        placeholder={
-                          providerPreset === 'bitbucket'
-                            ? 'Bitbucket App Password / Token'
-                            : 'Personal Access Token (stored encrypted in Argon2id Vault)'
-                        }
-                        className="flex-1 px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs font-mono text-primary"
-                      />
-                      <button
-                        type="button"
-                        disabled={connBusy || !connToken.trim()}
-                        onClick={handleConnectPat}
-                        className="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-semibold text-xs cursor-pointer"
-                      >
-                        Connect
-                      </button>
-                    </div>
-                  )}
-
-                  {authMode === 'device' && (
-                    <div className="space-y-2">
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={connClientId}
-                          onChange={(e) => setConnClientId(e.target.value)}
-                          placeholder="GitHub OAuth App Client ID"
-                          className="flex-1 px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs font-mono text-primary"
-                        />
-                        <button
-                          type="button"
-                          disabled={connBusy}
-                          onClick={handleStartDeviceFlow}
-                          className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs cursor-pointer"
-                        >
-                          Start Device Flow
-                        </button>
+                {/* Expandable Self-Hosted Card */}
+                <div className="rounded-xl bg-panel border border-subtle overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowSelfHosted((v) => !v)}
+                    className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-hover transition cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Server className="w-4 h-4 text-indigo-400" />
+                      <div>
+                        <div className="text-xs font-semibold text-primary">
+                          Self-Hosted GitLab / GitHub Enterprise
+                        </div>
+                        <div className="text-[11px] text-muted">
+                          Connect company instances with custom HTTPS base URLs
+                        </div>
                       </div>
-                      {deviceStart && (
-                        <div className="p-2.5 rounded-lg bg-card border border-subtle flex items-center justify-between gap-3 text-xs">
-                          <div>
-                            Code: <span className="font-mono font-bold text-emerald-300">{deviceStart.user_code}</span>{' '}
-                            at{' '}
-                            <a
-                              href={deviceStart.verification_uri}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-cyan-300 underline"
-                            >
-                              {deviceStart.verification_uri}
-                            </a>
-                          </div>
+                    </div>
+                    {showSelfHosted ? (
+                      <ChevronDown className="w-4 h-4 text-muted" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-muted" />
+                    )}
+                  </button>
+
+                  {showSelfHosted && (
+                    <div className="border-t border-subtle p-4 space-y-3 bg-canvas/50">
+                      <div className="flex items-center gap-2">
+                        {(
+                          [
+                            ['gitlab', 'GitLab Self-Hosted'],
+                            ['github', 'GitHub Enterprise'],
+                          ] as const
+                        ).map(([k, title]) => (
                           <button
+                            key={k}
                             type="button"
-                            disabled={connBusy}
-                            onClick={handlePollDeviceFlow}
-                            className="px-3 py-1 rounded bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                            onClick={() => setSelfKind(k)}
+                            className={`px-3 py-1 rounded-md border text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                              selfKind === k
+                                ? 'bg-card border-indigo-400/50 text-primary'
+                                : 'bg-panel border-subtle text-secondary'
+                            }`}
                           >
-                            Verify Authorization
+                            <ProviderGlyph kind={k} className="w-3.5 h-3.5" />
+                            {title}
                           </button>
+                        ))}
+                      </div>
+
+                      {selfError && (
+                        <div className="px-3 py-1.5 rounded bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
+                          {selfError}
                         </div>
                       )}
-                    </div>
-                  )}
 
-                  {authMode === 'pkce' && (
-                    <div className="space-y-2">
-                      <div className="flex gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="url"
+                          value={selfBaseUrl}
+                          onChange={(e) => setSelfBaseUrl(e.target.value)}
+                          placeholder="https://git.company.com"
+                          className="px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs font-mono text-primary"
+                        />
                         <input
                           type="text"
-                          value={connClientId}
-                          onChange={(e) => setConnClientId(e.target.value)}
-                          placeholder="GitLab OAuth Application Client ID"
+                          value={selfLabel}
+                          onChange={(e) => setSelfLabel(e.target.value)}
+                          placeholder="Label (e.g. Company GitLab)"
+                          className="px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs text-primary"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          disabled={!selfHostedTokenUrl}
+                          onClick={async () => {
+                            if (!selfHostedTokenUrl) return;
+                            try {
+                              await api.openExternalUrl(selfHostedTokenUrl);
+                            } catch {
+                              window.open(selfHostedTokenUrl, '_blank', 'noopener,noreferrer');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Open Instance Token Page →
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!selfBaseUrl.trim() || cardBusy === `import-${selfKind}`}
+                          onClick={() => handleImportLocal(selfKind, selfBaseUrl, selfLabel)}
+                          className="px-3 py-1.5 rounded-lg bg-card border border-subtle hover:border-strong disabled:opacity-40 text-xs text-primary flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                          Import Local CLI
+                        </button>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <input
+                          type="password"
+                          value={selfToken}
+                          onChange={(e) => setSelfToken(e.target.value)}
+                          placeholder="Paste instance personal access token..."
                           className="flex-1 px-3 py-1.5 rounded-lg bg-input border border-subtle text-xs font-mono text-primary"
                         />
                         <button
                           type="button"
-                          onClick={handleStartPkce}
-                          className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                          disabled={!selfBaseUrl.trim() || !selfToken.trim() || cardBusy === 'self-pat'}
+                          onClick={async () => {
+                            setCardBusy('self-pat');
+                            setSelfError(null);
+                            try {
+                              const acc = await api.connectPat({
+                                kind: selfKind,
+                                token: selfToken.trim(),
+                                base_url: selfBaseUrl.trim(),
+                                label: selfLabel.trim() || undefined,
+                              });
+                              setSelfToken('');
+                              await onAccountsChanged();
+                              onNotify('success', `Connected ${acc.label} (@${acc.username})`);
+                            } catch (e) {
+                              setSelfError(e instanceof Error ? e.message : 'Connection failed');
+                            } finally {
+                              setCardBusy(null);
+                            }
+                          }}
+                          className="px-3.5 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-40 text-white font-semibold text-xs cursor-pointer"
                         >
-                          Generate Auth URL
+                          Connect
                         </button>
                       </div>
-                      {pkceStart && (
-                        <div className="p-2.5 rounded-lg bg-card border border-subtle space-y-2 text-xs">
-                          <a
-                            href={pkceStart.authorize_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-cyan-300 underline break-all block"
-                          >
-                            Open GitLab Authorize URL →
-                          </a>
-                          <div className="flex gap-2">
-                            <input
-                              type="text"
-                              value={pkceCode}
-                              onChange={(e) => setPkceCode(e.target.value)}
-                              placeholder="Paste ?code=... here"
-                              className="flex-1 px-2.5 py-1 rounded bg-input border border-subtle font-mono text-primary"
-                            />
-                            <button
-                              type="button"
-                              disabled={connBusy || !pkceCode.trim()}
-                              onClick={handleExchangePkce}
-                              className="px-3 py-1 rounded bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
-                            >
-                              Exchange
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>
@@ -1195,56 +1746,17 @@ export function SettingsModal({
                         SSH Keys ({sshKeys.length})
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      {(['github.com', 'gitlab.com'] as const).map((host) => (
-                        <button
-                          key={host}
-                          type="button"
-                          disabled={sshTestingHost !== null}
-                          onClick={async () => {
-                            setSshTestingHost(host);
-                            setSshTestResult(null);
-                            try {
-                              const res = await api.testSshHost(host);
-                              setSshTestResult(res);
-                            } catch (e) {
-                              setSshTestResult({
-                                success: false,
-                                output: e instanceof Error ? e.message : 'SSH test failed',
-                              });
-                            } finally {
-                              setSshTestingHost(null);
-                            }
-                          }}
-                          className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-strong text-[11px] font-mono text-secondary hover:text-primary cursor-pointer"
-                        >
-                          {sshTestingHost === host ? `Testing ${host}...` : `ssh -T ${host}`}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenSecurityCenter();
-                        }}
-                        className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-strong text-[11px] text-cyan-300 cursor-pointer"
-                      >
-                        Security Center
-                      </button>
-                    </div>
-                  </div>
-
-                  {sshTestResult && (
-                    <div
-                      className={`px-3 py-1.5 rounded-lg border text-xs font-mono ${
-                        sshTestResult.success
-                          ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
-                          : 'bg-amber-950/50 border-amber-500/40 text-amber-200'
-                      }`}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenSecurityCenter();
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-strong text-[11px] text-cyan-300 cursor-pointer"
                     >
-                      {sshTestResult.output}
-                    </div>
-                  )}
+                      Open Security Center
+                    </button>
+                  </div>
 
                   {sshKeys.length > 0 && (
                     <div className="divide-y divide-subtle border border-subtle rounded-lg overflow-hidden">
@@ -1408,7 +1920,6 @@ export function SettingsModal({
                   </label>
                 </div>
 
-                {/* Repo Tab Order / Slot Assignment */}
                 <div className="rounded-xl bg-panel border border-subtle overflow-hidden">
                   <div className="px-4 py-2.5 border-b border-subtle flex items-center justify-between">
                     <span className="text-xs font-semibold text-primary">
@@ -1482,7 +1993,6 @@ export function SettingsModal({
                   )}
                 </div>
 
-                {/* Full Keyboard Shortcuts Table */}
                 <div className="rounded-xl bg-panel border border-subtle overflow-hidden">
                   <div className="px-4 py-2.5 border-b border-subtle text-xs font-semibold text-primary">
                     All Keyboard Shortcuts

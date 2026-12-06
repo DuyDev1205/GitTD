@@ -1,14 +1,19 @@
+use std::path::Path;
+use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::Json;
 use chrono::Utc;
 use gittd_providers::{
-    BitbucketClient, CiCheck, CreatePullRequest, DeviceCodePollResult, DeviceCodeStart,
-    GitHubClient, GitLabClient, IssueItem, MergeMethod, MergePullRequestResult, PkceStart,
-    ProviderKind, PullRequest, RemoteRepo, SecretToken, SshKeyRecord,
+    parse_remote_url_with_policy, BitbucketClient, CiCheck, CreatePullRequest, DetectedProvider,
+    DeviceCodePollResult, DeviceCodeStart, GitHubClient, GitLabClient, IssueItem, MergeMethod,
+    MergePullRequestResult, PkceStart, ProviderKind, PullRequest, RemoteRepo, SecretToken,
+    SshKeyRecord,
 };
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 
 use crate::dto::{DeviceCodePollDto, ProviderAccountDto};
 use crate::error::ApiError;
@@ -601,5 +606,325 @@ fn bitbucket_client_for(acc: &StoredAccount) -> Result<BitbucketClient, ApiError
         Ok(BitbucketClient::with_app_password(user, pw)?)
     } else {
         Ok(BitbucketClient::with_bearer_token(tok.to_string())?)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportLocalProviderRequest {
+    pub kind: ProviderKind,
+    pub base_url: Option<String>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportLocalProviderResponse {
+    pub account: ProviderAccountDto,
+    pub source: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HostStatusQuery {
+    pub repo: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ActiveRepoHostDto {
+    pub host: String,
+    pub provider: Option<ProviderKind>,
+    pub remote_name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CliAvailableDto {
+    pub gh: bool,
+    pub glab: bool,
+    pub git_credential: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProviderHostStatusDto {
+    pub active_repo_hosts: Vec<ActiveRepoHostDto>,
+    pub cli_available: CliAvailableDto,
+}
+
+fn resolve_target_host_and_base(
+    kind: ProviderKind,
+    raw_base_url: Option<&str>,
+) -> Result<(String, Option<String>), ApiError> {
+    let cleaned_base = raw_base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if let Some(ref base) = cleaned_base {
+        let parsed = url::Url::parse(base)
+            .map_err(|_| ApiError::bad_request("invalid provider base_url"))?;
+        if parsed.scheme() != "https" {
+            return Err(ApiError::bad_request("provider base_url must use https://"));
+        }
+        let host = parsed
+            .host_str()
+            .filter(|h| {
+                !h.is_empty()
+                    && !h.starts_with('-')
+                    && !h.chars().any(|c| c.is_whitespace() || c.is_control())
+            })
+            .ok_or_else(|| ApiError::bad_request("invalid host in provider base_url"))?
+            .to_string();
+        Ok((host, cleaned_base))
+    } else {
+        let default_host = match kind {
+            ProviderKind::GitHub => "github.com",
+            ProviderKind::GitLab => "gitlab.com",
+            ProviderKind::Bitbucket => "bitbucket.org",
+        };
+        Ok((default_host.to_string(), None))
+    }
+}
+
+async fn run_local_cred_command(program: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::hide_tokio_console_window(&mut cmd);
+
+    let out = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+pub fn parse_git_credential_output(stdout: &str) -> (Option<String>, Option<String>) {
+    let mut username = None;
+    let mut password = None;
+    for line in stdout.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if let Some(u) = trimmed.strip_prefix("username=") {
+            if !u.trim().is_empty() {
+                username = Some(u.trim().to_string());
+            }
+        } else if let Some(p) = trimmed.strip_prefix("password=") {
+            if !p.trim().is_empty() {
+                password = Some(p.trim().to_string());
+            }
+        }
+    }
+    (username, password)
+}
+
+async fn run_git_credential_fill(host: &str) -> Option<(Option<String>, String)> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(["credential", "fill"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::hide_tokio_console_window(&mut cmd);
+
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let payload = format!("protocol=https\nhost={host}\n\n");
+        let _ = stdin.write_all(payload.as_bytes()).await;
+        drop(stdin);
+    }
+
+    let out = match tokio::time::timeout(Duration::from_secs(5), child.wait_with_output()).await {
+        Ok(Ok(o)) => o,
+        _ => return None,
+    };
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (username, password) = parse_git_credential_output(&stdout);
+    password.map(|pw| (username, pw))
+}
+
+async fn check_cli_available(program: &str, args: &[&str]) -> bool {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    crate::hide_tokio_console_window(&mut cmd);
+
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), cmd.status()).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
+pub async fn import_local_provider_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ImportLocalProviderRequest>,
+) -> Result<Json<ImportLocalProviderResponse>, ApiError> {
+    let (host, base_url) = resolve_target_host_and_base(req.kind, req.base_url.as_deref())?;
+
+    let mut found_username: Option<String> = None;
+    let mut found_token: Option<String> = None;
+    let mut source: &'static str = "git-credential-manager";
+
+    match req.kind {
+        ProviderKind::GitHub => {
+            if let Some(tok) = run_local_cred_command("gh", &["auth", "token", "--hostname", &host]).await {
+                found_token = Some(tok);
+                source = "gh-cli";
+            } else if let Some((u, pw)) = run_git_credential_fill(&host).await {
+                found_username = u;
+                found_token = Some(pw);
+                source = "git-credential-manager";
+            }
+        }
+        ProviderKind::GitLab => {
+            if let Some(tok) = run_local_cred_command("glab", &["config", "get", "token", "--host", &host]).await {
+                found_token = Some(tok);
+                source = "glab-cli";
+            } else if let Some((u, pw)) = run_git_credential_fill(&host).await {
+                found_username = u;
+                found_token = Some(pw);
+                source = "git-credential-manager";
+            }
+        }
+        ProviderKind::Bitbucket => {
+            if let Some((u, pw)) = run_git_credential_fill(&host).await {
+                found_username = u;
+                found_token = Some(pw);
+                source = "git-credential-manager";
+            }
+        }
+    }
+
+    let token = found_token.ok_or_else(|| {
+        ApiError::not_found(format!(
+            "No local {host} credential found in CLI or Git Credential Manager. Use the 1-click browser token button to connect."
+        ))
+    })?;
+
+    let auth_result = match req.kind {
+        ProviderKind::GitHub => {
+            let client = match base_url.as_deref() {
+                Some(url) => GitHubClient::with_base_url(url, Some(token.clone()))?,
+                None => GitHubClient::new(Some(token.clone()))?,
+            };
+            client.verify_pat().await
+        }
+        ProviderKind::GitLab => {
+            let client = match base_url.as_deref() {
+                Some(url) => GitLabClient::with_base_url(url, Some(token.clone()))?,
+                None => GitLabClient::new(Some(token.clone()))?,
+            };
+            client.verify_pat().await
+        }
+        ProviderKind::Bitbucket => {
+            let client = if let Some(url) = base_url.as_deref() {
+                BitbucketClient::with_custom_base_and_token(
+                    url,
+                    found_username.as_deref(),
+                    &token,
+                    false,
+                )?
+            } else if let Some(ref user) = found_username {
+                BitbucketClient::with_app_password(user, token.clone())?
+            } else if let Some((user, app_pw)) = token.split_once(':') {
+                BitbucketClient::with_app_password(user, app_pw)?
+            } else {
+                BitbucketClient::with_bearer_token(token.clone())?
+            };
+            client.verify_account().await
+        }
+    };
+
+    let metadata = auth_result.map_err(|err| {
+        ApiError::bad_request(format!(
+            "Found local {host} credential via {source}, but the API rejected it ({err}). Use the 1-click browser token button instead."
+        ))
+    })?;
+
+    let account = save_connected_account(&state, metadata, req.label, token).await;
+    Ok(Json(ImportLocalProviderResponse { account, source }))
+}
+
+pub async fn host_status_handler(
+    Query(q): Query<HostStatusQuery>,
+) -> Json<ProviderHostStatusDto> {
+    let repo_arg = q
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let active_fut = async move {
+        let mut hosts = Vec::new();
+        if let Some(repo_str) = repo_arg {
+            if let Ok(refs) = gittd_core::get_refs(Path::new(&repo_str)).await {
+                for r in refs.remotes {
+                    if let Ok(parsed) = parse_remote_url_with_policy(&r.fetch_url, true) {
+                        let provider = match parsed.provider {
+                            DetectedProvider::GitHub => Some(ProviderKind::GitHub),
+                            DetectedProvider::GitLab => Some(ProviderKind::GitLab),
+                            DetectedProvider::Bitbucket => Some(ProviderKind::Bitbucket),
+                            DetectedProvider::Generic => None,
+                        };
+                        let host_lower = parsed.host.to_ascii_lowercase();
+                        if !hosts.iter().any(|h: &ActiveRepoHostDto| {
+                            h.host == host_lower && h.remote_name == r.name
+                        }) {
+                            hosts.push(ActiveRepoHostDto {
+                                host: host_lower,
+                                provider,
+                                remote_name: r.name,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        hosts
+    };
+
+    let (active_repo_hosts, gh, glab, git_credential) = tokio::join!(
+        active_fut,
+        check_cli_available("gh", &["--version"]),
+        check_cli_available("glab", &["--version"]),
+        check_cli_available("git", &["--version"]),
+    );
+
+    Json(ProviderHostStatusDto {
+        active_repo_hosts,
+        cli_available: CliAvailableDto {
+            gh,
+            glab,
+            git_credential,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_git_credential_output_extracts_user_and_password() {
+        let raw = "protocol=https\nhost=gitlab.com\nusername=oauth2\npassword=glpat-test-123\n";
+        let (u, p) = parse_git_credential_output(raw);
+        assert_eq!(u.as_deref(), Some("oauth2"));
+        assert_eq!(p.as_deref(), Some("glpat-test-123"));
     }
 }

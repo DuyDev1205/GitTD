@@ -30,12 +30,11 @@ import type {
   StatusResponse,
 } from '../types/api';
 import {
-  avatarColor,
   basename,
   dirname,
   formatFullDate,
-  getInitials,
 } from '../utils/format';
+import { AuthorAvatar } from './AuthorAvatar';
 import { DiffStatBar, FileStatusIcon } from './DiffStatBar';
 
 interface RightInspectorProps {
@@ -273,16 +272,14 @@ export const RightInspector = memo(function RightInspector({
               </p>
             )}
 
-            <div className="flex items-center gap-2 pt-1">
-              <span
-                style={{
-                  backgroundColor: `${avatarColor(commit.author_name)}20`,
-                  color: avatarColor(commit.author_name),
-                }}
-                className="w-6 h-6 rounded-full text-[10px] font-semibold inline-flex items-center justify-center shrink-0"
-              >
-                {getInitials(commit.author_name)}
-              </span>
+            <div className="flex items-center gap-2.5 pt-1">
+              <AuthorAvatar
+                name={commit.author_name}
+                email={commit.author_email}
+                size={28}
+                rounded="md"
+                className="border border-subtle"
+              />
               <div className="min-w-0">
                 <div className="text-xs font-medium text-primary truncate">{commit.author_name}</div>
                 <div className="text-[11px] text-muted truncate">
