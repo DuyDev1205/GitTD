@@ -123,7 +123,7 @@ export function UpdateModal({
                 Installed Version
               </div>
               <div className="text-base font-mono font-bold text-primary mt-0.5">
-                v{info?.current_version ?? (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.1')}
+                v{info?.current_version ?? (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.5')}
               </div>
             </div>
             <div className="p-3 rounded-lg bg-panel border border-subtle">
@@ -152,14 +152,14 @@ export function UpdateModal({
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>
               {nativeUpdater
-                ? 'Native Tauri Updater: minisign cryptographic signature verification · seamless passive install (no setup wizard) · automatic restart.'
+                ? 'Silent In-App Updater: minisign verified · installs silently in the background (no installer window, nothing saved to Downloads) · automatic restart.'
                 : info?.sha256_url
-                  ? 'SHA-256 checksum verification enabled against release SHA256SUMS.txt.'
+                  ? 'SHA-256 verified silent updater · installs in background (nothing saved to Downloads) · automatic restart.'
                   : 'Downloads are strictly pinned to https://github.com/DuyDev1205/GitTD/releases/.'}
             </span>
           </div>
 
-          {/* Live Native Download & Passive Install Progress */}
+          {/* Live Native Download & Silent Background Install Progress */}
           {activeProgress && (
             <div
               data-testid="update-progress-box"
@@ -170,7 +170,7 @@ export function UpdateModal({
                   {activeProgress.phase === 'relaunching'
                     ? 'Update installed — restarting Git TD...'
                     : activeProgress.phase === 'installing'
-                      ? 'Verifying signature & installing passively...'
+                      ? 'Installing silently in background — Git TD will restart automatically...'
                       : `Downloading v${info?.latest_version ?? ''}...`}
                 </span>
                 <span className="font-mono text-emerald-300">

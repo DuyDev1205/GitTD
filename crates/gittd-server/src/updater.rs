@@ -85,7 +85,7 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 }
 
 pub fn windows_nsis_update_args() -> &'static [&'static str] {
-    &["/P", "/UPDATE", "/R"]
+    &["/S", "/UPDATE", "/R"]
 }
 
 pub fn validate_release_asset_url(raw_url: &str) -> Result<(), ApiError> {
@@ -403,30 +403,19 @@ pub async fn update_apply_handler(
 
     #[cfg(windows)]
     if asset_name.ends_with("-setup.exe") {
-        let downloads_dir = resolve_downloads_dir();
-        std::fs::create_dir_all(&downloads_dir)
-            .map_err(|e| ApiError::internal(format!("failed to prepare downloads dir: {e}")))?;
-        let dest_path = downloads_dir.join(&asset_name);
-        std::fs::write(&dest_path, &asset_bytes)
-            .map_err(|e| ApiError::internal(format!("failed to write installer update: {e}")))?;
-
-        std::process::Command::new(&dest_path)
-            .args(windows_nsis_update_args())
-            .spawn()
-            .map_err(|e| ApiError::internal(format!("failed to launch Git TD installer: {e}")))?;
-
+        let staged_path = stage_windows_nsis_update(&asset_bytes, &asset_name)?;
         state.record_audit(
             "app.update",
             "user",
             &asset_name,
             "success",
             &format!(
-                "Verified SHA-256 {verified_sha256}; launching installer {}",
-                dest_path.display()
+                "Verified SHA-256 {verified_sha256}; staged silent NSIS updater {}",
+                staged_path.display()
             ),
         );
 
-        let dest_str = dest_path.to_string_lossy().into_owned();
+        let staged_str = staged_path.to_string_lossy().into_owned();
         tokio::spawn(async {
             tokio::time::sleep(Duration::from_millis(450)).await;
             std::process::exit(0);
@@ -435,9 +424,11 @@ pub async fn update_apply_handler(
         return Ok(Json(UpdateApplyResponse {
             ok: true,
             status: "restarting".to_string(),
-            downloaded_path: dest_str,
+            downloaded_path: staged_str,
             verified_sha256,
-            message: "Update verified via SHA-256. Launching Git TD installer...".to_string(),
+            message:
+                "Update verified via SHA-256. Installing silently in background and restarting Git TD..."
+                    .to_string(),
         }));
     }
 
@@ -473,6 +464,62 @@ pub async fn update_apply_handler(
 }
 
 #[cfg(windows)]
+fn spawn_hidden_powershell(script_path: &Path) -> Result<(), ApiError> {
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+    ])
+    .arg(script_path);
+    crate::hide_std_console_window(&mut cmd);
+    cmd.spawn()
+        .map_err(|e| ApiError::internal(format!("failed to spawn updater script: {e}")))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ps_escape_single_quoted(p: &Path) -> String {
+    p.to_string_lossy().replace('\'', "''")
+}
+
+#[cfg(windows)]
+fn stage_windows_nsis_update(bytes: &[u8], asset_name: &str) -> Result<PathBuf, ApiError> {
+    let pid = std::process::id();
+    let tmp = std::env::temp_dir();
+    let staged_setup = tmp.join(format!("gittd-update-{pid}-{asset_name}"));
+    std::fs::write(&staged_setup, bytes)
+        .map_err(|e| ApiError::internal(format!("failed to write staged installer: {e}")))?;
+
+    let script_path = tmp.join(format!("gittd-apply-nsis-{pid}.ps1"));
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $pidToWait = {pid}\n\
+         $installer = '{installer}'\n\
+         try {{\n\
+           for ($i = 0; $i -lt 100; $i++) {{\n\
+             if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
+             Start-Sleep -Milliseconds 300\n\
+           }}\n\
+           Start-Process -FilePath $installer -ArgumentList '/S','/UPDATE','/R' -Wait\n\
+         }} finally {{\n\
+           Remove-Item -Force -ErrorAction SilentlyContinue -Path $installer\n\
+           Remove-Item -Force -ErrorAction SilentlyContinue -Path $MyInvocation.MyCommand.Path\n\
+         }}\n",
+        installer = ps_escape_single_quoted(&staged_setup),
+    );
+
+    std::fs::write(&script_path, script)
+        .map_err(|e| ApiError::internal(format!("failed to write NSIS updater script: {e}")))?;
+    spawn_hidden_powershell(&script_path)?;
+    Ok(staged_setup)
+}
+
+#[cfg(windows)]
 fn stage_windows_self_update(bytes: &[u8], asset_name: &str) -> Result<PathBuf, ApiError> {
     let pid = std::process::id();
     let tmp = std::env::temp_dir();
@@ -485,7 +532,6 @@ fn stage_windows_self_update(bytes: &[u8], asset_name: &str) -> Result<PathBuf, 
     let backup_exe = PathBuf::from(format!("{}.bak", current_exe.display()));
     let script_path = tmp.join(format!("gittd-apply-update-{pid}.ps1"));
 
-    let ps_escape = |p: &Path| p.to_string_lossy().replace('\'', "''");
     let script = format!(
         "$ErrorActionPreference = 'Stop'\n\
          $pidToWait = {pid}\n\
@@ -501,28 +547,14 @@ fn stage_windows_self_update(bytes: &[u8], asset_name: &str) -> Result<PathBuf, 
          Remove-Item -Force -ErrorAction SilentlyContinue -Path $staged\n\
          Start-Process -FilePath $target\n\
          Remove-Item -Force -ErrorAction SilentlyContinue -Path $MyInvocation.MyCommand.Path\n",
-        staged = ps_escape(&staged_exe),
-        target = ps_escape(&current_exe),
-        backup = ps_escape(&backup_exe),
+        staged = ps_escape_single_quoted(&staged_exe),
+        target = ps_escape_single_quoted(&current_exe),
+        backup = ps_escape_single_quoted(&backup_exe),
     );
 
     std::fs::write(&script_path, script)
         .map_err(|e| ApiError::internal(format!("failed to write updater script: {e}")))?;
-
-    let mut cmd = std::process::Command::new("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-    ])
-    .arg(&script_path);
-    crate::hide_std_console_window(&mut cmd);
-    cmd.spawn()
-        .map_err(|e| ApiError::internal(format!("failed to spawn updater script: {e}")))?;
+    spawn_hidden_powershell(&script_path)?;
 
     Ok(staged_exe)
 }
@@ -653,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_nsis_update_args_uses_passive_update_relaunch() {
-        assert_eq!(windows_nsis_update_args(), ["/P", "/UPDATE", "/R"]);
+    fn windows_nsis_update_args_uses_quiet_update_relaunch() {
+        assert_eq!(windows_nsis_update_args(), ["/S", "/UPDATE", "/R"]);
     }
 }

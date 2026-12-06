@@ -32,38 +32,42 @@ New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
 $SumsPath = Join-Path $TempDir "SHA256SUMS.txt"
 $InstallerPath = Join-Path $TempDir $SetupAsset.name
 
-Write-Host "==> Downloading $($Release.tag_name) ($($SetupAsset.name))..."
-Invoke-WebRequest -Uri $SumsAsset.browser_download_url -OutFile $SumsPath -Headers $Headers -UseBasicParsing
-Invoke-WebRequest -Uri $SetupAsset.browser_download_url -OutFile $InstallerPath -Headers $Headers -UseBasicParsing
+try {
+    Write-Host "==> Downloading $($Release.tag_name) ($($SetupAsset.name))..."
+    Invoke-WebRequest -Uri $SumsAsset.browser_download_url -OutFile $SumsPath -Headers $Headers -UseBasicParsing
+    Invoke-WebRequest -Uri $SetupAsset.browser_download_url -OutFile $InstallerPath -Headers $Headers -UseBasicParsing
 
-Write-Host "==> Verifying SHA-256 checksum against SHA256SUMS.txt..."
-$SumsLines = Get-Content -Path $SumsPath
-$ExpectedHash = $null
-foreach ($Line in $SumsLines) {
-    if ($Line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
-        $FilePart = [IO.Path]::GetFileName($Matches[2].Trim())
-        if ($FilePart -eq $SetupAsset.name) {
-            $ExpectedHash = $Matches[1].ToLowerInvariant()
-            break
+    Write-Host "==> Verifying SHA-256 checksum against SHA256SUMS.txt..."
+    $SumsLines = Get-Content -Path $SumsPath
+    $ExpectedHash = $null
+    foreach ($Line in $SumsLines) {
+        if ($Line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+            $FilePart = [IO.Path]::GetFileName($Matches[2].Trim())
+            if ($FilePart -eq $SetupAsset.name) {
+                $ExpectedHash = $Matches[1].ToLowerInvariant()
+                break
+            }
         }
     }
-}
 
-if (-not $ExpectedHash) {
-    Remove-Item -Force -Path $InstallerPath -ErrorAction SilentlyContinue
-    throw "No checksum entry found for $($SetupAsset.name) in SHA256SUMS.txt."
-}
+    if (-not $ExpectedHash) {
+        throw "No checksum entry found for $($SetupAsset.name) in SHA256SUMS.txt."
+    }
 
-$ActualHash = (Get-FileHash -Algorithm SHA256 -Path $InstallerPath).Hash.ToLowerInvariant()
-if ($ActualHash -ne $ExpectedHash) {
-    Remove-Item -Force -Path $InstallerPath -ErrorAction SilentlyContinue
-    throw "SHA-256 verification FAILED! Expected $ExpectedHash, got $ActualHash."
-}
+    $ActualHash = (Get-FileHash -Algorithm SHA256 -Path $InstallerPath).Hash.ToLowerInvariant()
+    if ($ActualHash -ne $ExpectedHash) {
+        throw "SHA-256 verification FAILED! Expected $ExpectedHash, got $ActualHash."
+    }
 
-Write-Host "==> Verified SHA-256: $ActualHash"
-Write-Host "==> Launching $($SetupAsset.name)..."
-if ($SetupAsset.name -like '*-setup.exe') {
-    Start-Process -FilePath $InstallerPath -ArgumentList '/P', '/UPDATE', '/R'
-} else {
-    Start-Process -FilePath $InstallerPath
+    Write-Host "==> Verified SHA-256: $ActualHash"
+    Write-Host "==> Launching $($SetupAsset.name)..."
+    if ($SetupAsset.name -like '*-setup.exe') {
+        Start-Process -FilePath $InstallerPath -ArgumentList '/S', '/UPDATE', '/R' -Wait
+        Remove-Item -Recurse -Force -Path $TempDir -ErrorAction SilentlyContinue
+    } else {
+        Start-Process -FilePath $InstallerPath
+    }
+} catch {
+    Remove-Item -Recurse -Force -Path $TempDir -ErrorAction SilentlyContinue
+    throw
 }
