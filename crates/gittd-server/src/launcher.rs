@@ -95,7 +95,10 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
 fn open_in_default_browser(url: &str) {
     #[cfg(windows)]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", url]);
+        crate::hide_std_console_window(&mut cmd);
+        let _ = cmd.spawn();
     }
     #[cfg(target_os = "macos")]
     {

@@ -508,6 +508,7 @@ mod tests {
             } else {
                 Command::new(&path_copy)
             };
+            crate::hide_console_window(&mut cmd);
             cmd.envs(askpass.env_vars());
             let out = cmd.output().unwrap();
             assert!(out.status.success());

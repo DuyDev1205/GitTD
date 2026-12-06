@@ -240,14 +240,16 @@ async fn run_native_folder_picker(initial_path: Option<String>) -> Result<Option
              $owner.Dispose(); \
              if ($res -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($dlg.SelectedPath) }}"
         );
-        let out = tokio::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-STA",
-                "-Command",
-                &script,
-            ])
+        let mut cmd = tokio::process::Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-Command",
+            &script,
+        ]);
+        crate::hide_tokio_console_window(&mut cmd);
+        let out = cmd
             .output()
             .await
             .map_err(|e| ApiError::internal(format!("failed to launch folder picker: {e}")))?;

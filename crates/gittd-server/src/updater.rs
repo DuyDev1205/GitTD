@@ -435,18 +435,19 @@ fn stage_windows_self_update(bytes: &[u8], asset_name: &str) -> Result<PathBuf, 
     std::fs::write(&script_path, script)
         .map_err(|e| ApiError::internal(format!("failed to write updater script: {e}")))?;
 
-    std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&script_path)
-        .spawn()
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+    ])
+    .arg(&script_path);
+    crate::hide_std_console_window(&mut cmd);
+    cmd.spawn()
         .map_err(|e| ApiError::internal(format!("failed to spawn updater script: {e}")))?;
 
     Ok(staged_exe)

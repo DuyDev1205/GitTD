@@ -47,6 +47,16 @@ const LEGACY_THEME_MAP: Record<string, ThemeName> = {
 };
 const PULL_MODES: PullMode[] = ['fast_forward_if_possible', 'fast_forward_only', 'rebase'];
 
+interface RepoViewSnapshot {
+  graph: GraphResponse | null;
+  status: StatusResponse | null;
+  refs: RefsResponse | null;
+  secretFindings: SecretFinding[];
+  inspectorMode: 'wip' | 'commit';
+  selectedSha: string | null;
+  commitDetail: CommitDetailResponse | null;
+}
+
 export function App() {
   const [booting, setBooting] = useState(true);
   const [mode, setMode] = useState<AppMode>('demo');
@@ -124,6 +134,9 @@ export function App() {
   } | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [switchingRepo, setSwitchingRepo] = useState(false);
+  const repoCacheRef = useRef<Map<string, RepoViewSnapshot>>(new Map());
+  const switchSeqRef = useRef(0);
   const [toast, setToast] = useState<{ kind: 'success' | 'error' | 'info'; message: string } | null>(null);
 
   const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
@@ -262,18 +275,25 @@ export function App() {
         branchVal?: string | null;
         limitVal?: number;
         resetSelection?: boolean;
+        seq?: number;
       } = {},
     ) => {
+      const reqSeq = opts.seq ?? switchSeqRef.current;
       const sVal = opts.searchVal !== undefined ? opts.searchVal : search;
       const bVal = opts.branchVal !== undefined ? opts.branchVal : branchFilter;
       const lVal = opts.limitVal !== undefined ? opts.limitVal : graphLimit;
 
-      const [g, st, rf, secrets] = await Promise.all([
+      const [g, st, rf] = await Promise.all([
         api.getGraph(repoPath, { limit: lVal, skip: 0, search: sVal || undefined, branch: bVal || undefined }),
         api.getStatus(repoPath),
         api.getRefs(repoPath),
-        api.scanStaged(repoPath).catch(() => []),
       ]);
+      if (reqSeq !== switchSeqRef.current) return;
+
+      const secrets =
+        st.staged.length > 0 ? await api.scanStaged(repoPath).catch(() => []) : [];
+      if (reqSeq !== switchSeqRef.current) return;
+
       setGraph(g);
       setStatus(st);
       setRefs(rf);
@@ -284,33 +304,67 @@ export function App() {
       const currentShaStillValid =
         !opts.resetSelection && !!selectedSha && g.nodes.some((n) => n.sha === selectedSha);
 
+      let nextInspectorMode: 'wip' | 'commit' = inspectorMode;
+      let nextSelectedSha: string | null = selectedSha;
+      let nextCommitDetail: CommitDetailResponse | null = commitDetail;
+
       if (opts.resetSelection || (!currentShaStillValid && inspectorMode === 'commit')) {
         if (hasWip) {
-          setInspectorMode('wip');
-          setSelectedSha(null);
-          setCommitDetail(null);
+          nextInspectorMode = 'wip';
+          nextSelectedSha = null;
+          nextCommitDetail = null;
         } else if (g.nodes[0]) {
-          setInspectorMode('commit');
-          setSelectedSha(g.nodes[0].sha);
-          const detail = await api.getCommitDetail(repoPath, g.nodes[0].sha).catch(() => null);
-          setCommitDetail(detail);
+          nextInspectorMode = 'commit';
+          nextSelectedSha = g.nodes[0].sha;
+          nextCommitDetail = await api.getCommitDetail(repoPath, g.nodes[0].sha).catch(() => null);
         } else {
-          setInspectorMode('wip');
-          setSelectedSha(null);
-          setCommitDetail(null);
+          nextInspectorMode = 'wip';
+          nextSelectedSha = null;
+          nextCommitDetail = null;
         }
       } else if (!hasWip && g.nodes[0] && inspectorMode === 'wip' && !selectedSha) {
-        setInspectorMode('commit');
-        setSelectedSha(g.nodes[0].sha);
-        const detail = await api.getCommitDetail(repoPath, g.nodes[0].sha).catch(() => null);
-        setCommitDetail(detail);
+        nextInspectorMode = 'commit';
+        nextSelectedSha = g.nodes[0].sha;
+        nextCommitDetail = await api.getCommitDetail(repoPath, g.nodes[0].sha).catch(() => null);
       } else if (currentShaStillValid && selectedSha) {
         const detail = await api.getCommitDetail(repoPath, selectedSha).catch(() => null);
-        if (detail) setCommitDetail(detail);
+        if (detail) nextCommitDetail = detail;
+      }
+
+      if (reqSeq !== switchSeqRef.current) return;
+
+      setInspectorMode(nextInspectorMode);
+      setSelectedSha(nextSelectedSha);
+      setCommitDetail(nextCommitDetail);
+
+      if (!sVal && !bVal) {
+        repoCacheRef.current.set(repoPath, {
+          graph: g,
+          status: st,
+          refs: rf,
+          secretFindings: secrets,
+          inspectorMode: nextInspectorMode,
+          selectedSha: nextSelectedSha,
+          commitDetail: nextCommitDetail,
+        });
       }
     },
-    [search, branchFilter, graphLimit, inspectorMode, selectedSha],
+    [search, branchFilter, graphLimit, inspectorMode, selectedSha, commitDetail],
   );
+
+  // Keep cache synced when user inspects a commit or toggles WIP within the active repo
+  useEffect(() => {
+    if (!activeRepo || search || branchFilter || !graph) return;
+    repoCacheRef.current.set(activeRepo, {
+      graph,
+      status,
+      refs,
+      secretFindings,
+      inspectorMode,
+      selectedSha,
+      commitDetail,
+    });
+  }, [activeRepo, search, branchFilter, graph, status, refs, secretFindings, inspectorMode, selectedSha, commitDetail]);
 
   useEffect(() => {
     const onRefresh = () => {
@@ -459,17 +513,24 @@ export function App() {
 
   const handleSelectCommit = async (sha: string) => {
     if (!activeRepo) return;
+    const seq = switchSeqRef.current;
+    const repoAtCall = activeRepo;
     setInspectorMode('commit');
     setSelectedSha(sha);
     try {
-      const detail = await api.getCommitDetail(activeRepo, sha);
+      const detail = await api.getCommitDetail(repoAtCall, sha);
+      if (seq !== switchSeqRef.current) return;
       setCommitDetail(detail);
     } catch (e) {
-      notify('error', e instanceof Error ? e.message : 'Failed to load commit');
+      if (seq === switchSeqRef.current) {
+        notify('error', e instanceof Error ? e.message : 'Failed to load commit');
+      }
     }
   };
 
   const handleToggleDemoMode = async () => {
+    switchSeqRef.current += 1;
+    repoCacheRef.current.clear();
     if (mode === 'demo') {
       if (!serverAvailable) {
         notify('info', 'Running in Standalone Web Demo Mode (start gittd-server for local repos).');
@@ -482,6 +543,7 @@ export function App() {
       setMode('demo');
     }
     setSelectedSha(null);
+    setCommitDetail(null);
     setInspectorMode('wip');
     setPushRejected(null);
     await refreshGlobal();
@@ -495,16 +557,38 @@ export function App() {
   };
 
   const handleCloseRepo = async (path: string) => {
+    repoCacheRef.current.delete(path);
     try {
       const r = await api.closeRepo(path);
       setRepos(r.recent);
       const next = r.active_path && r.active_path !== path ? r.active_path : r.recent[0]?.path ?? null;
       if (activeRepo === path || !next) {
+        const seq = ++switchSeqRef.current;
         clearRepoViewState();
         setActiveRepo(next);
         setInspectorMode('wip');
         if (next) {
-          await refreshRepoData(next, { resetSelection: true, branchVal: null, searchVal: '' });
+          const cached = repoCacheRef.current.get(next);
+          if (cached) {
+            setGraph(cached.graph);
+            setStatus(cached.status);
+            setRefs(cached.refs);
+            setSecretFindings(cached.secretFindings);
+            setInspectorMode(cached.inspectorMode);
+            setSelectedSha(cached.selectedSha);
+            setCommitDetail(cached.commitDetail);
+          }
+          setSwitchingRepo(true);
+          try {
+            await refreshRepoData(next, {
+              resetSelection: !cached,
+              branchVal: null,
+              searchVal: '',
+              seq,
+            });
+          } finally {
+            if (seq === switchSeqRef.current) setSwitchingRepo(false);
+          }
         } else {
           setGraph(null);
           setStatus(null);
@@ -518,12 +602,53 @@ export function App() {
   };
 
   const handleSelectRepo = async (path: string) => {
-    clearRepoViewState();
+    if (path === activeRepo) return;
+    const seq = ++switchSeqRef.current;
+
+    // Close transient overlays immediately
+    setDiffTarget(null);
+    setConflictPath(null);
+    setPushRejected(null);
+    setCompareTarget(null);
+    setFileHistoryPath(null);
+    setBranchFilter(null);
     setSearch('');
-    await api.openRepo(path);
+
+    const cached = repoCacheRef.current.get(path);
     setActiveRepo(path);
-    setInspectorMode('wip');
-    await refreshRepoData(path, { resetSelection: true, branchVal: null, searchVal: '' });
+    if (cached) {
+      // Instant 0ms restore from per-repo cache while refreshing in background
+      setGraph(cached.graph);
+      setStatus(cached.status);
+      setRefs(cached.refs);
+      setSecretFindings(cached.secretFindings);
+      setInspectorMode(cached.inspectorMode);
+      setSelectedSha(cached.selectedSha);
+      setCommitDetail(cached.commitDetail);
+    } else {
+      // Never leak previous repo's commit detail while loading an uncached repo
+      setSelectedSha(null);
+      setCommitDetail(null);
+      setInspectorMode('wip');
+    }
+
+    setSwitchingRepo(true);
+    try {
+      await api.openRepo(path);
+      if (seq !== switchSeqRef.current) return;
+      await refreshRepoData(path, {
+        resetSelection: !cached,
+        branchVal: null,
+        searchVal: '',
+        seq,
+      });
+    } catch (e) {
+      if (seq === switchSeqRef.current) {
+        notify('error', e instanceof Error ? e.message : 'Failed to switch repository');
+      }
+    } finally {
+      if (seq === switchSeqRef.current) setSwitchingRepo(false);
+    }
   };
 
   const handleSetRepoAlias = async (path: string, alias: string | null, color: string | null) => {
@@ -744,6 +869,13 @@ export function App() {
         onToggleDemoMode={handleToggleDemoMode}
       />
 
+      {/* Sleek 2px Top Shimmer Bar while syncing switched repo */}
+      <div className="h-[2px] w-full bg-canvas overflow-hidden shrink-0">
+        {switchingRepo && (
+          <div className="h-full w-1/3 bg-gradient-to-r from-transparent via-cyan-400 to-transparent animate-repo-shimmer" />
+        )}
+      </div>
+
       {pushRejected && (
         <PushBehindBanner
           info={pushRejected}
@@ -756,7 +888,11 @@ export function App() {
       )}
 
       {/* Main Workspace: Welcome Screen OR 3-Pane Git Studio */}
-      <main className="flex-1 flex min-h-0 overflow-hidden">
+      <main
+        className={`flex-1 flex min-h-0 overflow-hidden transition-opacity duration-150 ${
+          switchingRepo && !graph ? 'opacity-70' : 'opacity-100'
+        }`}
+      >
         {activeRepo === null ? (
           <WelcomeScreen
             recentRepos={repos}

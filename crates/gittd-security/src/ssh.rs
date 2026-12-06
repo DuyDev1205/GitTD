@@ -129,7 +129,9 @@ pub fn generate_ed25519_key(
         )));
     }
 
-    let output = Command::new("ssh-keygen")
+    let mut cmd = Command::new("ssh-keygen");
+    crate::hide_console_window(&mut cmd);
+    let output = cmd
         .arg("-t")
         .arg("ed25519")
         .arg("-C")
@@ -255,7 +257,9 @@ pub fn compute_public_key_fingerprint(public_key_line: &str) -> Result<String, S
 
 /// Run `ssh-keygen -l -E sha256 -f <pub_path>` and parse the `SHA256:...` fingerprint.
 pub fn fingerprint_via_ssh_keygen(pub_path: &Path) -> Result<String, SecurityError> {
-    let output = Command::new("ssh-keygen")
+    let mut cmd = Command::new("ssh-keygen");
+    crate::hide_console_window(&mut cmd);
+    let output = cmd
         .arg("-l")
         .arg("-E")
         .arg("sha256")
@@ -298,6 +302,7 @@ pub fn test_ssh_connection(
     validate_ssh_host(host)?;
 
     let mut cmd = Command::new("ssh");
+    crate::hide_console_window(&mut cmd);
     cmd.arg("-T")
         .arg("-o")
         .arg("BatchMode=yes")

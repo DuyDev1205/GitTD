@@ -1,6 +1,6 @@
 [package]
 name = "gittd-server"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 description = "Pure-Rust Axum REST server, embedded Web UI, and desktop launcher for Git TD"
 

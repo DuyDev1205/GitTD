@@ -16,6 +16,25 @@ use tokio::net::TcpListener;
 pub use routes::build_router;
 pub use state::{default_data_dir, generate_session_token, AppState, ServerMode};
 
+#[allow(unused_variables)]
+pub(crate) fn hide_std_console_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
+#[allow(unused_variables)]
+pub(crate) fn hide_tokio_console_window(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub mode: ServerMode,

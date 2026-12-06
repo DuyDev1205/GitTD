@@ -29,7 +29,9 @@ pub struct GpgConfigStatus {
 
 /// Discover GPG secret keys via `gpg --list-secret-keys --with-colons`.
 pub fn list_gpg_secret_keys() -> Result<Vec<GpgKeyInfo>, SecurityError> {
-    let output = Command::new("gpg")
+    let mut cmd = Command::new("gpg");
+    crate::hide_console_window(&mut cmd);
+    let output = cmd
         .args(["--list-secret-keys", "--with-colons"])
         .output()?;
 
@@ -206,6 +208,7 @@ fn run_git_config(
     kv_args: &[&str],
 ) -> Result<(), SecurityError> {
     let mut cmd = Command::new("git");
+    crate::hide_console_window(&mut cmd);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
 
     if global {
@@ -243,6 +246,7 @@ fn read_git_config_opt(
     key: &str,
 ) -> Result<Option<String>, SecurityError> {
     let mut cmd = Command::new("git");
+    crate::hide_console_window(&mut cmd);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
 
     if global {
@@ -317,7 +321,9 @@ fpr:::::::::AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:
         assert!(validate_gpg_key_id("AABBCCDDEEFF0011").is_ok());
 
         let tmp = TestDir::new();
-        let init = Command::new("git")
+        let mut init_cmd = Command::new("git");
+        crate::hide_console_window(&mut init_cmd);
+        let init = init_cmd
             .arg("init")
             .arg(tmp.path())
             .output()

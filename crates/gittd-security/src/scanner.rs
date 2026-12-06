@@ -431,7 +431,9 @@ pub fn scan_staged_git_diff(repo_path: &Path) -> Result<ScanReport, SecurityErro
             repo_path.display()
         )));
     }
-    let output = Command::new("git")
+    let mut cmd = Command::new("git");
+    crate::hide_console_window(&mut cmd);
+    let output = cmd
         .arg("-C")
         .arg(repo_path)
         .args(["diff", "--cached", "--unified=0", "--no-color"])
