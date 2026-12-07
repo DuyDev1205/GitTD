@@ -733,7 +733,7 @@ mod tests {
     fn validate_terminal_dir_and_shell_allowlist() {
         let tmp = TempDir::new().expect("create temp dir");
         let dir_path = tmp.path().to_path_buf();
-        let dir_with_slash = format!("{}\\", dir_path.display());
+        let dir_with_slash = format!("{}{}", dir_path.display(), std::path::MAIN_SEPARATOR);
 
         let cleaned = validate_terminal_dir(&dir_with_slash).expect("valid dir should succeed");
         let cleaned_str = cleaned.to_string_lossy();
