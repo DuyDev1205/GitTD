@@ -42,6 +42,7 @@ import type {
   ThemeName,
 } from '../types/api';
 import { GitTdLogo } from './Logo';
+import { usePointerReorder } from '../hooks/usePointerReorder';
 
 export const REPO_COLOR_SWATCHES = [
   '#34d399',
@@ -74,6 +75,7 @@ interface TopBarProps {
   onToggleInspector: () => void;
   onSelectRepo: (path: string) => void;
   onCloseRepo: (path: string) => void;
+  onReorderRepos: (paths: string[]) => Promise<void> | void;
   onSetRepoAlias: (path: string, alias: string | null, color: string | null) => Promise<void>;
   onNewTab: () => void;
   onCheckoutBranch: (name: string) => void;
@@ -136,6 +138,7 @@ export const TopBar = memo(function TopBar({
   onToggleInspector,
   onSelectRepo,
   onCloseRepo,
+  onReorderRepos,
   onSetRepoAlias,
   onNewTab,
   onCheckoutBranch,
@@ -190,6 +193,27 @@ export const TopBar = memo(function TopBar({
   } | null>(null);
 
   const topChromeRef = useRef<HTMLElement | null>(null);
+
+  const {
+    draggingIndex: draggingRepoIdx,
+    dropIndex: repoDropIdx,
+    isDragging: isDraggingRepo,
+    registerItem: registerRepoTab,
+    handlePointerDown: handleRepoTabPointerDown,
+    consumeSuppressedClick: consumeRepoSuppressedClick,
+  } = usePointerReorder({
+    items: repos,
+    getKey: (r) => r.path,
+    axis: 'x',
+    disabled: !!aliasEditor,
+    onDragStart: () => {
+      setOpenMenu(null);
+      setAliasEditor(null);
+    },
+    onReorder: (orderedPaths) => {
+      void onReorderRepos(orderedPaths);
+    },
+  });
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -266,23 +290,56 @@ export const TopBar = memo(function TopBar({
               const modLabel = MODIFIER_LABELS[shortcutPrefs.repoSwitchModifier] ?? 'Ctrl';
               const shortcutHint =
                 slotNum && shortcutPrefs.enableRepoNumberShortcuts ? `${modLabel}+${slotNum} • ` : '';
-              const tooltip = `${shortcutHint}${repo.path} (${repo.name})`;
+              const tooltip = `${shortcutHint}${repo.path} (${repo.name}) • Drag to reorder`;
+              const isBeingDragged = isDraggingRepo && draggingRepoIdx === idx;
+              const isNoOpDrop =
+                repoDropIdx === null ||
+                draggingRepoIdx === null ||
+                repoDropIdx === draggingRepoIdx ||
+                repoDropIdx === draggingRepoIdx + 1;
+              const showLeftDrop = isDraggingRepo && !isNoOpDrop && repoDropIdx === idx;
+              const showRightDrop =
+                isDraggingRepo &&
+                !isNoOpDrop &&
+                idx === repos.length - 1 &&
+                repoDropIdx === repos.length;
               return (
                 <div
                   key={repo.path}
+                  ref={registerRepoTab(idx)}
                   data-testid={`repo-tab-${idx}`}
-                  onClick={() => onSelectRepo(repo.path)}
+                  onPointerDown={(e) => handleRepoTabPointerDown(idx, e)}
+                  onClick={() => {
+                    if (consumeRepoSuppressedClick()) return;
+                    onSelectRepo(repo.path);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     openAliasPopover(repo, e.clientX);
                   }}
                   title={tooltip}
-                  className={`group h-8 flex items-center gap-2 px-3 pr-2 rounded-t-lg text-[13px] font-semibold cursor-pointer transition shrink-0 ${
+                  className={`relative group h-8 flex items-center gap-2 px-3 pr-2 rounded-t-lg text-[13px] font-semibold transition shrink-0 ${
+                    isBeingDragged
+                      ? 'opacity-60 scale-[0.98] ring-1 ring-cyan-400/50 cursor-grabbing'
+                      : 'cursor-pointer'
+                  } ${
                     isActive
-                      ? 'bg-canvas text-primary border-t border-x border-subtle relative z-10 -mb-px pb-px'
+                      ? 'bg-canvas text-primary border-t border-x border-subtle z-10 -mb-px pb-px'
                       : 'text-secondary hover:bg-hover hover:text-primary border border-transparent'
                   }`}
                 >
+                  {showLeftDrop && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -left-1 top-1 bottom-1 w-0.5 bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)] rounded-full pointer-events-none z-20"
+                    />
+                  )}
+                  {showRightDrop && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -right-1 top-1 bottom-1 w-0.5 bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)] rounded-full pointer-events-none z-20"
+                    />
+                  )}
                   {slotNum && shortcutPrefs.showTabNumbers && (
                     <span
                       className={`text-[0.7rem] font-mono px-1 py-px rounded leading-none shrink-0 ${

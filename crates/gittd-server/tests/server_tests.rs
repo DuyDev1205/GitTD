@@ -792,7 +792,29 @@ async fn repos_reorder_git_config_and_desktop_only_updater() {
     let canon_1 = gittd_core::clean_display_path(&std::fs::canonicalize(&repo_1).unwrap());
     let canon_2 = gittd_core::clean_display_path(&std::fs::canonicalize(&repo_2).unwrap());
 
-    // Initially recent is [canon_2, canon_1]; reorder to [canon_1, canon_2]
+    // Initially recent appends in open order [canon_1, canon_2]; reorder to [canon_2, canon_1]
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/repos")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let initial_repos = read_json(resp).await;
+    let initial_paths: Vec<&str> = initial_repos["recent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(initial_paths, vec![canon_1.as_str(), canon_2.as_str()]);
+
     let resp = app
         .clone()
         .oneshot(
@@ -802,7 +824,7 @@ async fn repos_reorder_git_config_and_desktop_only_updater() {
                 .header(header::HOST, "127.0.0.1:3141")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({ "paths": [canon_1, canon_2] }).to_string()))
+                .body(Body::from(json!({ "paths": [canon_2, canon_1] }).to_string()))
                 .unwrap(),
         )
         .await
@@ -815,7 +837,33 @@ async fn repos_reorder_git_config_and_desktop_only_updater() {
         .iter()
         .map(|r| r["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, vec![canon_1.as_str(), canon_2.as_str()]);
+    assert_eq!(paths, vec![canon_2.as_str(), canon_1.as_str()]);
+
+    // Re-opening canon_1 (switching active tab) MUST keep custom order [canon_2, canon_1]
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/open")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "path": canon_1 }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let after_open = read_json(resp).await;
+    let after_open_paths: Vec<&str> = after_open["recent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(after_open_paths, vec![canon_2.as_str(), canon_1.as_str()]);
+    assert_eq!(after_open["active_path"], canon_1);
 
     // POST /api/v1/git/config (local scope set, read back, unset)
     for (k, v) in [("user.name", "Ada Lovelace"), ("user.email", "ada@example.com")] {

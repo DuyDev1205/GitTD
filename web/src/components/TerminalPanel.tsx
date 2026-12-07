@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { usePointerReorder } from '../hooks/usePointerReorder';
 import type { TerminalShell, ThemeName } from '../types/api';
 
 export interface IntegratedTerminalTab {
@@ -30,6 +31,7 @@ interface TerminalPanelProps {
   theme: ThemeName;
   osName?: string;
   onSelectTab: (sessionId: string) => void;
+  onReorderTabs?: (orderedSessionIds: string[]) => void;
   onCreateTab: (shell?: TerminalShell) => Promise<void>;
   onCloseTab: (sessionId: string) => Promise<void>;
   onMinimize: () => void;
@@ -121,6 +123,7 @@ export function TerminalPanel({
   theme,
   osName,
   onSelectTab,
+  onReorderTabs,
   onCreateTab,
   onCloseTab,
   onMinimize,
@@ -143,10 +146,31 @@ export function TerminalPanel({
     () => tabs.filter((t) => t.repoPath === repoPath),
     [tabs, repoPath],
   );
+  const stableMountTabs = useMemo(
+    () => [...tabs].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
+    [tabs],
+  );
   const effectiveActiveId =
     activeTabId && repoTabs.some((t) => t.sessionId === activeTabId)
       ? activeTabId
       : repoTabs[0]?.sessionId ?? null;
+
+  const {
+    draggingIndex: draggingTabIdx,
+    dropIndex: tabDropIdx,
+    isDragging: isDraggingTab,
+    registerItem: registerTerminalTab,
+    handlePointerDown: handleTerminalTabPointerDown,
+    consumeSuppressedClick: consumeTerminalSuppressedClick,
+  } = usePointerReorder({
+    items: repoTabs,
+    getKey: (t) => t.sessionId,
+    axis: 'x',
+    disabled: !onReorderTabs,
+    onReorder: (orderedSessionIds) => {
+      onReorderTabs?.(orderedSessionIds);
+    },
+  });
 
   const isMacOrUnix =
     (osName ?? '').toLowerCase().includes('darwin') ||
@@ -249,19 +273,53 @@ export function TerminalPanel({
       {/* Tab Bar */}
       <div className="h-9 bg-panel border-t border-b border-subtle flex items-center justify-between px-2 gap-2 shrink-0 select-none">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
-          {repoTabs.map((tab) => {
+          {repoTabs.map((tab, idx) => {
             const active = tab.sessionId === effectiveActiveId;
+            const isBeingDragged = isDraggingTab && draggingTabIdx === idx;
+            const isNoOpDrop =
+              tabDropIdx === null ||
+              draggingTabIdx === null ||
+              tabDropIdx === draggingTabIdx ||
+              tabDropIdx === draggingTabIdx + 1;
+            const showLeftDrop = isDraggingTab && !isNoOpDrop && tabDropIdx === idx;
+            const showRightDrop =
+              isDraggingTab &&
+              !isNoOpDrop &&
+              idx === repoTabs.length - 1 &&
+              tabDropIdx === repoTabs.length;
             return (
               <div
                 key={tab.sessionId}
+                ref={registerTerminalTab(idx)}
                 data-testid="terminal-tab"
-                onClick={() => onSelectTab(tab.sessionId)}
-                className={`group h-7 px-2.5 rounded-md border text-xs flex items-center gap-1.5 cursor-pointer transition shrink-0 ${
+                title="Drag to reorder"
+                onPointerDown={(e) => handleTerminalTabPointerDown(idx, e)}
+                onClick={() => {
+                  if (consumeTerminalSuppressedClick()) return;
+                  onSelectTab(tab.sessionId);
+                }}
+                className={`relative group h-7 px-2.5 rounded-md border text-xs flex items-center gap-1.5 transition shrink-0 ${
+                  isBeingDragged
+                    ? 'opacity-60 scale-[0.98] ring-1 ring-cyan-400/50 cursor-grabbing'
+                    : 'cursor-pointer'
+                } ${
                   active
                     ? 'bg-card border-strong text-primary font-medium'
                     : 'bg-canvas/40 border-transparent text-secondary hover:bg-hover hover:text-primary'
                 }`}
               >
+                {showLeftDrop && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -left-0.5 top-1 bottom-1 w-0.5 bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)] rounded-full pointer-events-none z-20"
+                  />
+                )}
+                {showRightDrop && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -right-0.5 top-1 bottom-1 w-0.5 bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)] rounded-full pointer-events-none z-20"
+                  />
+                )}
                 <TerminalIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span className="font-mono truncate max-w-[150px]">{tab.title || tab.shell}</span>
                 <button
@@ -399,7 +457,7 @@ export function TerminalPanel({
             <span>Starting terminal in {repoPath}...</span>
           </div>
         ) : null}
-        {tabs.map((tab) => (
+        {stableMountTabs.map((tab) => (
           <TerminalSessionView
             key={tab.sessionId}
             tab={tab}

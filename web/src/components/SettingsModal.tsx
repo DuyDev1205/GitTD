@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  GripVertical,
   Keyboard,
   Lock,
   Palette,
@@ -40,6 +41,7 @@ import {
   type UpdateCheckResponse,
 } from '../types/api';
 import { ProviderConnectCards } from './ProviderConnectCards';
+import { usePointerReorder } from '../hooks/usePointerReorder';
 
 export type SettingsTab = 'general' | 'gitconfig' | 'connect' | 'shortcuts' | 'security';
 
@@ -181,6 +183,22 @@ export function SettingsModal({
 
   // Reorder busy state
   const [reordering, setReordering] = useState(false);
+
+  const {
+    draggingIndex: draggingSlotIdx,
+    dropIndex: slotDropIdx,
+    isDragging: isDraggingSlot,
+    registerItem: registerSlotRow,
+    handlePointerDown: handleSlotPointerDown,
+  } = usePointerReorder({
+    items: repos,
+    getKey: (r) => r.path,
+    axis: 'y',
+    disabled: reordering,
+    onReorder: (orderedPaths) => {
+      void onReorderRepos(orderedPaths);
+    },
+  });
 
   const loadGitConfig = useCallback(
     async (scope: GitConfigScope) => {
@@ -1045,7 +1063,7 @@ export function SettingsModal({
                       Repo Tab Order &amp; Slot Assignment ({repos.length})
                     </span>
                     <span className="text-[11px] text-muted">
-                      Top 9 tabs bind to {activeModLabel}+1..9
+                      Drag tabs or rows to reorder • Top 9 bind to {activeModLabel}+1..9
                     </span>
                   </div>
                   {repos.length === 0 ? (
@@ -1054,60 +1072,94 @@ export function SettingsModal({
                     </div>
                   ) : (
                     <div className="divide-y divide-subtle">
-                      {repos.map((repo, idx) => (
-                        <div
-                          key={repo.path}
-                          data-testid={`slot-row-${idx}`}
-                          className="px-4 py-2 flex items-center justify-between gap-3"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <kbd
-                              className={`px-2 py-0.5 rounded font-mono text-[11px] shrink-0 border ${
-                                idx < 9 && shortcutPrefs.enableRepoNumberShortcuts
-                                  ? 'bg-indigo-500/15 border-indigo-400/35 text-indigo-300'
-                                  : 'bg-card border-subtle text-muted'
-                              }`}
-                            >
-                              {idx < 9 ? `${activeModLabel}+${idx + 1}` : `#${idx + 1}`}
-                            </kbd>
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-primary truncate flex items-center gap-1.5">
-                                {repo.color && (
-                                  <span
-                                    style={{ backgroundColor: repo.color }}
-                                    className="w-2 h-2 rounded-full shrink-0"
-                                  />
-                                )}
-                                <span>{repo.alias || repo.name}</span>
-                              </div>
-                              <div className="text-[11px] font-mono text-muted truncate">
-                                {repo.path}
+                      {repos.map((repo, idx) => {
+                        const isBeingDragged = isDraggingSlot && draggingSlotIdx === idx;
+                        const isNoOpDrop =
+                          slotDropIdx === null ||
+                          draggingSlotIdx === null ||
+                          slotDropIdx === draggingSlotIdx ||
+                          slotDropIdx === draggingSlotIdx + 1;
+                        const showTopDrop = isDraggingSlot && !isNoOpDrop && slotDropIdx === idx;
+                        const showBottomDrop =
+                          isDraggingSlot &&
+                          !isNoOpDrop &&
+                          idx === repos.length - 1 &&
+                          slotDropIdx === repos.length;
+                        return (
+                          <div
+                            key={repo.path}
+                            ref={registerSlotRow(idx)}
+                            data-testid={`slot-row-${idx}`}
+                            onPointerDown={(e) => handleSlotPointerDown(idx, e)}
+                            title="Drag row to reorder"
+                            className={`relative px-4 py-2 flex items-center justify-between gap-3 transition ${
+                              isBeingDragged
+                                ? 'opacity-60 bg-hover/60 ring-1 ring-cyan-400/50 cursor-grabbing'
+                                : 'hover:bg-hover/35 cursor-grab'
+                            }`}
+                          >
+                            {showTopDrop && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute left-1 right-1 -top-px h-0.5 bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)] rounded-full pointer-events-none z-20"
+                              />
+                            )}
+                            {showBottomDrop && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute left-1 right-1 -bottom-px h-0.5 bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)] rounded-full pointer-events-none z-20"
+                              />
+                            )}
+                            <div className="flex items-center gap-3 min-w-0">
+                              <GripVertical className="w-3.5 h-3.5 text-muted shrink-0 cursor-grab active:cursor-grabbing" />
+                              <kbd
+                                className={`px-2 py-0.5 rounded font-mono text-[11px] shrink-0 border ${
+                                  idx < 9 && shortcutPrefs.enableRepoNumberShortcuts
+                                    ? 'bg-indigo-500/15 border-indigo-400/35 text-indigo-300'
+                                    : 'bg-card border-subtle text-muted'
+                                }`}
+                              >
+                                {idx < 9 ? `${activeModLabel}+${idx + 1}` : `#${idx + 1}`}
+                              </kbd>
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-primary truncate flex items-center gap-1.5">
+                                  {repo.color && (
+                                    <span
+                                      style={{ backgroundColor: repo.color }}
+                                      className="w-2 h-2 rounded-full shrink-0"
+                                    />
+                                  )}
+                                  <span>{repo.alias || repo.name}</span>
+                                </div>
+                                <div className="text-[11px] font-mono text-muted truncate">
+                                  {repo.path}
+                                </div>
                               </div>
                             </div>
-                          </div>
 
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              disabled={idx === 0 || reordering}
-                              onClick={() => handleMoveRepoSlot(idx, -1)}
-                              title="Move Up"
-                              className="p-1.5 rounded-md bg-card border border-subtle hover:border-strong disabled:opacity-30 text-secondary hover:text-primary cursor-pointer"
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === repos.length - 1 || reordering}
-                              onClick={() => handleMoveRepoSlot(idx, 1)}
-                              title="Move Down"
-                              className="p-1.5 rounded-md bg-card border border-subtle hover:border-strong disabled:opacity-30 text-secondary hover:text-primary cursor-pointer"
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={idx === 0 || reordering}
+                                onClick={() => handleMoveRepoSlot(idx, -1)}
+                                title="Move Up"
+                                className="p-1.5 rounded-md bg-card border border-subtle hover:border-strong disabled:opacity-30 text-secondary hover:text-primary cursor-pointer"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === repos.length - 1 || reordering}
+                                onClick={() => handleMoveRepoSlot(idx, 1)}
+                                title="Move Down"
+                                className="p-1.5 rounded-md bg-card border border-subtle hover:border-strong disabled:opacity-30 text-secondary hover:text-primary cursor-pointer"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

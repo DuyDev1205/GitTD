@@ -486,6 +486,32 @@ export function App() {
     await Promise.all(toClose.map((t) => api.closeTerminalSession(t.sessionId).catch(() => {})));
   }, []);
 
+  const handleReorderTerminalTabs = useCallback(
+    (repoPath: string, orderedSessionIds: string[]) => {
+      setTerminalTabs((prev) => {
+        const repoMap = new Map(
+          prev.filter((t) => t.repoPath === repoPath).map((t) => [t.sessionId, t]),
+        );
+        const reorderedRepoTabs: IntegratedTerminalTab[] = [];
+        for (const id of orderedSessionIds) {
+          const hit = repoMap.get(id);
+          if (hit) {
+            reorderedRepoTabs.push(hit);
+            repoMap.delete(id);
+          }
+        }
+        for (const leftover of repoMap.values()) {
+          reorderedRepoTabs.push(leftover);
+        }
+        let cursor = 0;
+        return prev.map((tab) =>
+          tab.repoPath === repoPath ? reorderedRepoTabs[cursor++] : tab,
+        );
+      });
+    },
+    [],
+  );
+
   // Drag resize handlers
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -941,7 +967,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.18'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.19'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -1369,10 +1395,25 @@ export function App() {
 
   const handleReorderRepos = useCallback(
     async (paths: string[]) => {
+      const previous = reposRef.current;
+      const byPath = new Map(previous.map((r) => [r.path, r]));
+      const optimistic: RepoSummary[] = [];
+      for (const p of paths) {
+        const hit = byPath.get(p);
+        if (hit) {
+          optimistic.push(hit);
+          byPath.delete(p);
+        }
+      }
+      for (const remaining of byPath.values()) {
+        optimistic.push(remaining);
+      }
+      setRepos(optimistic);
       try {
         const res = await api.reorderRepos(paths);
         setRepos(res.recent);
       } catch (e) {
+        setRepos(previous);
         notify('error', e instanceof Error ? e.message : 'Failed to reorder tabs');
       }
     },
@@ -1707,7 +1748,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.18');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.19');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -1939,6 +1980,7 @@ export function App() {
         onToggleInspector={handleToggleInspector}
         onSelectRepo={handleSelectRepo}
         onCloseRepo={handleCloseRepo}
+        onReorderRepos={handleReorderRepos}
         onSetRepoAlias={handleSetRepoAlias}
         onNewTab={handleNewTab}
         onCheckoutBranch={handleCheckout}
@@ -2118,6 +2160,7 @@ export function App() {
                 onSelectTab={(sid) =>
                   setActiveTerminalTabByRepo((prev) => ({ ...prev, [activeRepo]: sid }))
                 }
+                onReorderTabs={(ids) => handleReorderTerminalTabs(activeRepo, ids)}
                 onCreateTab={handleCreateTerminalTab}
                 onCloseTab={handleCloseTerminalTab}
                 onMinimize={() => setTerminalOpen(false)}

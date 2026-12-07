@@ -186,23 +186,23 @@ impl AppState {
     pub async fn remember_repo(&self, path: String, name: String, branch: Option<String>) {
         let now = Utc::now().to_rfc3339();
         let mut recent = self.recent_repos.lock().await;
-        let existing = recent.iter().find(|r| r.path == path).cloned();
-        let alias = existing.as_ref().and_then(|r| r.alias.clone());
-        let color = existing.and_then(|r| r.color);
-        recent.retain(|r| r.path != path);
-        recent.insert(
-            0,
-            RepoSummaryDto {
+        if let Some(existing) = recent.iter_mut().find(|r| r.path == path) {
+            existing.name = name;
+            existing.branch = branch;
+            existing.last_opened = Some(now);
+        } else {
+            recent.push(RepoSummaryDto {
                 path: path.clone(),
                 name,
                 branch,
                 last_opened: Some(now),
-                alias,
-                color,
-            },
-        );
-        if recent.len() > 20 {
-            recent.truncate(20);
+                alias: None,
+                color: None,
+            });
+            if recent.len() > 20 {
+                let overflow = recent.len() - 20;
+                recent.drain(0..overflow);
+            }
         }
         let mut active = self.active_repo.lock().await;
         *active = Some(path);
@@ -1076,5 +1076,89 @@ mod tests {
         let restored = state.resolve_remote_auth_accounts(None, &urls).await;
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].1.metadata.id, acc_id);
+    }
+
+    #[tokio::test]
+    async fn remember_repo_preserves_custom_tab_order_and_appends_new() {
+        let tmp = TempDir::new().expect("create temp dir");
+        let state = AppState::new(ServerMode::Web, tmp.path().join("data"), "tok".to_string()).await;
+
+        state
+            .remember_repo("/repos/a".to_string(), "a".to_string(), Some("main".to_string()))
+            .await;
+        state
+            .remember_repo("/repos/b".to_string(), "b".to_string(), Some("main".to_string()))
+            .await;
+        state
+            .remember_repo("/repos/c".to_string(), "c".to_string(), Some("main".to_string()))
+            .await;
+
+        let initial: Vec<String> = state
+            .recent_repos
+            .lock()
+            .await
+            .iter()
+            .map(|r| r.path.clone())
+            .collect();
+        assert_eq!(initial, vec!["/repos/a", "/repos/b", "/repos/c"]);
+
+        assert!(state
+            .set_repo_alias(
+                "/repos/a",
+                Some("Alpha".to_string()),
+                Some("cyan".to_string())
+            )
+            .await
+            .unwrap());
+
+        state
+            .reorder_repos(&[
+                "/repos/c".to_string(),
+                "/repos/a".to_string(),
+                "/repos/b".to_string(),
+            ])
+            .await;
+        let reordered: Vec<String> = state
+            .recent_repos
+            .lock()
+            .await
+            .iter()
+            .map(|r| r.path.clone())
+            .collect();
+        assert_eq!(reordered, vec!["/repos/c", "/repos/a", "/repos/b"]);
+
+        // Re-opening / switching back to /repos/a updates branch in place without changing tab order
+        state
+            .remember_repo(
+                "/repos/a".to_string(),
+                "a".to_string(),
+                Some("feat/dnd".to_string()),
+            )
+            .await;
+        {
+            let recent = state.recent_repos.lock().await;
+            let paths: Vec<&str> = recent.iter().map(|r| r.path.as_str()).collect();
+            assert_eq!(paths, vec!["/repos/c", "/repos/a", "/repos/b"]);
+            assert_eq!(recent[1].branch.as_deref(), Some("feat/dnd"));
+            assert_eq!(recent[1].alias.as_deref(), Some("Alpha"));
+            assert_eq!(recent[1].color.as_deref(), Some("cyan"));
+        }
+        assert_eq!(
+            state.active_repo.lock().await.as_deref(),
+            Some("/repos/a")
+        );
+
+        // Brand-new repo appends at the right edge next to '+'
+        state
+            .remember_repo("/repos/d".to_string(), "d".to_string(), Some("main".to_string()))
+            .await;
+        let appended: Vec<String> = state
+            .recent_repos
+            .lock()
+            .await
+            .iter()
+            .map(|r| r.path.clone())
+            .collect();
+        assert_eq!(appended, vec!["/repos/c", "/repos/a", "/repos/b", "/repos/d"]);
     }
 }
