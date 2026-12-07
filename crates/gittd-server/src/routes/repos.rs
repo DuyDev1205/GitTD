@@ -7,7 +7,6 @@ use axum::Json;
 use gittd_core::{
     browse_directory, clean_display_path, clone_repo, init_repo, open_repo, BrowseResponse,
 };
-use gittd_security::EphemeralAskpass;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -112,23 +111,16 @@ pub async fn clone_repo_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CloneRepoRequest>,
 ) -> Result<Json<ReposResponseDto>, ApiError> {
-    let creds = state
-        .resolve_askpass_credentials(req.account_id.as_deref(), Some(&req.url))
-        .await;
-
-    let askpass = match creds {
-        Some((user, sec)) => Some(EphemeralAskpass::with_username(&user, &sec)?),
-        None => None,
-    };
-    let askpass_env = askpass
-        .as_ref()
-        .map(|a| a.env_map().into_iter().collect::<std::collections::HashMap<_, _>>());
-
-    let info = clone_repo(
-        &req.url,
-        PathBuf::from(&req.destination).as_path(),
-        req.depth,
-        askpass_env.as_ref(),
+    let url = &req.url;
+    let dest = PathBuf::from(&req.destination);
+    let info = crate::routes::git::run_git_op_with_urls_fast_auth(
+        &state,
+        req.account_id.as_deref(),
+        std::slice::from_ref(url),
+        |env_map| {
+            let dest_ref = &dest;
+            async move { clone_repo(url, dest_ref, req.depth, env_map.as_ref()).await }
+        },
     )
     .await?;
 

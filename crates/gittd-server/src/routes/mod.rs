@@ -218,6 +218,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/git/graph", get(git::graph_handler))
         .route("/git/status", get(git::status_handler))
         .route("/git/refs", get(git::refs_handler))
+        .route("/git/snapshot", get(git::snapshot_handler))
         .route("/git/commit/:sha", get(git::commit_detail_handler))
         .route("/git/diff", get(git::diff_handler))
         .route("/git/blame", get(git::blame_handler))

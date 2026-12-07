@@ -1,9 +1,9 @@
 use crate::diff::{parse_diff_output, parse_single_file_diff, synthesize_untracked_diff, FileDiff};
 use crate::error::{GitError, Result};
 use crate::git::{
-    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_raw, validate_path_arg,
-    validate_ref_name, validate_ref_or_rev, validate_remote_url, validate_repo_dir,
-    validate_text_no_nul,
+    clean_display_path, ensure_within_repo, run_git_in_repo_readonly, run_git_raw,
+    run_git_raw_readonly, validate_path_arg, validate_ref_name, validate_ref_or_rev,
+    validate_remote_url, validate_repo_dir, validate_text_no_nul,
 };
 use crate::layout::{compute_layout, GraphEdge, LayoutInput};
 use serde::{Deserialize, Serialize};
@@ -227,6 +227,13 @@ pub struct RefsResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSnapshotResponse {
+    pub graph: GraphResponse,
+    pub refs: RefsResponse,
+    pub status: Option<StatusResponse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitFileChange {
     pub path: String,
     pub old_path: Option<String>,
@@ -371,7 +378,17 @@ pub async fn clone_repo(
     }
 
     let depth_str = depth.map(|d| d.to_string());
-    let mut args: Vec<&str> = vec!["clone"];
+    let mut args: Vec<&str> = vec![
+        "-c",
+        "protocol.version=2",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "fetch.parallel=0",
+        "clone",
+    ];
     if let Some(ref d) = depth_str {
         args.push("--depth");
         args.push(d);
@@ -568,18 +585,256 @@ fn default_browse_root() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// Detects the current repository operation state (clean, merging, rebasing, etc.).
-pub async fn detect_repo_state(repo: &Path) -> RepoState {
-    let git_dir = match run_git_raw(Some(repo), &["rev-parse", "--git-dir"], None, None).await {
-        Ok(out) => {
-            let p = PathBuf::from(out.stdout_lossy().trim());
-            if p.is_absolute() {
-                p
-            } else {
-                repo.join(p)
+/// Resolves `.git` directory in pure Rust for standard repos, linked worktrees, and bare repos.
+pub(crate) fn resolve_git_dir_fast(repo: &Path) -> Option<PathBuf> {
+    let dot_git = repo.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    if dot_git.is_file() {
+        let content = std::fs::read_to_string(&dot_git).ok()?;
+        let trimmed = content.trim();
+        let target = trimmed.strip_prefix("gitdir:")?.trim();
+        if target.is_empty() {
+            return None;
+        }
+        let resolved = if Path::new(target).is_relative() {
+            repo.join(target)
+        } else {
+            PathBuf::from(target)
+        };
+        if resolved.is_dir() {
+            return Some(resolved);
+        }
+    }
+    if repo.join("HEAD").is_file() && repo.join("objects").is_dir() && repo.join("refs").is_dir() {
+        return Some(repo.to_path_buf());
+    }
+    None
+}
+
+/// Resolves the shared `commondir` for a linked worktree (or returns `git_dir` itself).
+pub(crate) fn resolve_common_git_dir(git_dir: &Path) -> PathBuf {
+    let commondir_file = git_dir.join("commondir");
+    if commondir_file.is_file() {
+        if let Ok(content) = std::fs::read_to_string(&commondir_file) {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                let candidate = if Path::new(trimmed).is_relative() {
+                    git_dir.join(trimmed)
+                } else {
+                    PathBuf::from(trimmed)
+                };
+                if candidate.is_dir() {
+                    return std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                }
             }
         }
-        Err(_) => repo.join(".git"),
+    }
+    git_dir.to_path_buf()
+}
+
+fn has_reftable(common_dir: &Path) -> bool {
+    common_dir.join("refs").join("reftable").is_dir() || common_dir.join("reftable").is_dir()
+}
+
+fn is_hex_sha(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn resolve_ref_sha_fast(common_dir: &Path, ref_name: &str) -> Option<String> {
+    let mut current_ref = ref_name.to_string();
+    for _ in 0..3 {
+        let loose_path = common_dir.join(&current_ref);
+        if loose_path.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&loose_path) {
+                let trimmed = content.trim();
+                if let Some(target) = trimmed.strip_prefix("ref:") {
+                    current_ref = target.trim().to_string();
+                    continue;
+                }
+                if is_hex_sha(trimmed) {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        break;
+    }
+
+    let packed_path = common_dir.join("packed-refs");
+    if packed_path.is_file() {
+        if let Ok(content) = std::fs::read_to_string(&packed_path) {
+            for line in content.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                let mut parts = line.split_whitespace();
+                if let (Some(sha), Some(rname)) = (parts.next(), parts.next()) {
+                    if rname == current_ref && is_hex_sha(sha) {
+                        return Some(sha.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Reads the first SHA token from `<git_dir>/FETCH_HEAD` in pure Rust.
+pub(crate) fn read_fetch_head_sha_fast(repo: &Path) -> Option<String> {
+    let git_dir = resolve_git_dir_fast(repo)?;
+    let content = std::fs::read_to_string(git_dir.join("FETCH_HEAD")).ok()?;
+    let first_line = content.lines().next()?;
+    let sha = first_line.split_whitespace().next()?;
+    if is_hex_sha(sha) {
+        Some(sha.to_string())
+    } else {
+        None
+    }
+}
+
+fn has_complex_git_config(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("[include") || lower.contains("[url ") || lower.contains("insteadof")
+}
+
+fn parse_ini_section_header(line: &str) -> Option<(String, Option<String>)> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('[') || !trimmed.ends_with(']') || trimmed.len() < 3 {
+        return None;
+    }
+    let inner = trimmed[1..trimmed.len() - 1].trim();
+    if let Some((sec, rest)) = inner.split_once(char::is_whitespace) {
+        let sec_lower = sec.trim().to_ascii_lowercase();
+        let rest_trimmed = rest.trim();
+        let sub = if rest_trimmed.starts_with('"')
+            && rest_trimmed.ends_with('"')
+            && rest_trimmed.len() >= 2
+        {
+            Some(unescape_git_config_str(
+                &rest_trimmed[1..rest_trimmed.len() - 1],
+            ))
+        } else if !rest_trimmed.is_empty() {
+            Some(rest_trimmed.to_string())
+        } else {
+            None
+        };
+        Some((sec_lower, sub))
+    } else {
+        Some((inner.to_ascii_lowercase(), None))
+    }
+}
+
+fn unescape_git_config_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('b') => out.push('\x08'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn parse_git_config_kv(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') || trimmed.starts_with('[') {
+        return None;
+    }
+    let (k, raw_v) = trimmed.split_once('=')?;
+    let key = k.trim().to_ascii_lowercase();
+    let v_trimmed = strip_unquoted_comment(raw_v).trim();
+    let value = if v_trimmed.starts_with('"') && v_trimmed.ends_with('"') && v_trimmed.len() >= 2 {
+        unescape_git_config_str(&v_trimmed[1..v_trimmed.len() - 1])
+    } else {
+        v_trimmed.to_string()
+    };
+    Some((key, value))
+}
+
+fn strip_unquoted_comment(s: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if !in_quotes && (ch == '#' || ch == ';') {
+            return &s[..idx];
+        }
+    }
+    s
+}
+
+/// Reads `branch.<name>.remote` directly from `.git/config` in pure Rust, with fallback to `git`.
+pub(crate) async fn read_branch_remote_fast(repo: &Path, branch: &str) -> String {
+    if let Some(git_dir) = resolve_git_dir_fast(repo) {
+        let common_dir = resolve_common_git_dir(&git_dir);
+        if let Ok(cfg) = std::fs::read_to_string(common_dir.join("config")) {
+            if !has_complex_git_config(&cfg) {
+                let mut in_target_branch = false;
+                for line in cfg.lines() {
+                    if let Some((sec, sub)) = parse_ini_section_header(line) {
+                        in_target_branch = sec == "branch" && sub.as_deref() == Some(branch);
+                        continue;
+                    }
+                    if in_target_branch {
+                        if let Some((k, v)) = parse_git_config_kv(line) {
+                            if k == "remote" && !v.trim().is_empty() {
+                                return v.trim().to_string();
+                            }
+                        }
+                    }
+                }
+                return "origin".to_string();
+            }
+        }
+    }
+
+    let key = format!("branch.{branch}.remote");
+    if let Ok(out) = run_git_raw_readonly(Some(repo), &["config", "--get", &key]).await {
+        let val = out.stdout_lossy().trim().to_string();
+        if !val.is_empty() {
+            return val;
+        }
+    }
+    "origin".to_string()
+}
+
+/// Detects the current repository operation state (clean, merging, rebasing, etc.).
+pub async fn detect_repo_state(repo: &Path) -> RepoState {
+    let git_dir = match resolve_git_dir_fast(repo) {
+        Some(d) => d,
+        None => match run_git_raw_readonly(Some(repo), &["rev-parse", "--git-dir"]).await {
+            Ok(out) => {
+                let p = PathBuf::from(out.stdout_lossy().trim());
+                if p.is_absolute() {
+                    p
+                } else {
+                    repo.join(p)
+                }
+            }
+            Err(_) => repo.join(".git"),
+        },
     };
 
     if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
@@ -598,14 +853,38 @@ pub async fn detect_repo_state(repo: &Path) -> RepoState {
 }
 
 pub(crate) async fn read_head_info(repo: &Path) -> (Option<String>, Option<String>, bool) {
-    let head_sha = run_git_raw(Some(repo), &["rev-parse", "--verify", "HEAD"], None, None)
-        .await
+    if let Some(git_dir) = resolve_git_dir_fast(repo) {
+        let common_dir = resolve_common_git_dir(&git_dir);
+        if !has_reftable(&common_dir) {
+            if let Ok(head_raw) = std::fs::read_to_string(git_dir.join("HEAD")) {
+                let trimmed = head_raw.trim();
+                if let Some(target) = trimmed.strip_prefix("ref:") {
+                    let full_ref = target.trim();
+                    let branch = full_ref
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(full_ref)
+                        .to_string();
+                    let sha = resolve_ref_sha_fast(&common_dir, full_ref);
+                    if sha.is_some() || common_dir.join("refs").exists() {
+                        return (Some(branch), sha, false);
+                    }
+                } else if is_hex_sha(trimmed) {
+                    return (None, Some(trimmed.to_string()), true);
+                }
+            }
+        }
+    }
+
+    let (head_sha_res, sym_res) = tokio::join!(
+        run_git_raw_readonly(Some(repo), &["rev-parse", "--verify", "HEAD"]),
+        run_git_raw_readonly(Some(repo), &["symbolic-ref", "--short", "HEAD"]),
+    );
+
+    let head_sha = head_sha_res
         .ok()
         .map(|o| o.stdout_lossy().trim().to_string())
         .filter(|s| !s.is_empty());
-
-    let sym = run_git_raw(Some(repo), &["symbolic-ref", "--short", "HEAD"], None, None)
-        .await
+    let sym = sym_res
         .ok()
         .map(|o| o.stdout_lossy().trim().to_string())
         .filter(|s| !s.is_empty());
@@ -635,31 +914,34 @@ pub async fn get_graph(
     let (head_branch, head_sha, is_detached) = read_head_info(&canonical).await;
     let repo_state = detect_repo_state(&canonical).await;
 
-    // Handle unborn / empty repositories cleanly
-    let has_any_ref = run_git_raw(
-        Some(&canonical),
-        &["for-each-ref", "--count=1", "refs/heads", "refs/remotes", "refs/tags"],
-        None,
-        None,
-    )
-    .await
-    .map(|o| !o.stdout_lossy().trim().is_empty())
-    .unwrap_or(false);
+    let (refs_res, log_res) = tokio::join!(
+        read_all_refs_combined(&canonical, head_branch.as_deref()),
+        fetch_graph_log(&canonical, limit, skip, search, branch, head_sha.as_deref()),
+    );
 
-    if head_sha.is_none() && !has_any_ref {
-        return Ok(GraphResponse {
-            nodes: Vec::new(),
-            max_lanes: 0,
-            has_more: false,
-            head_branch,
-            head_sha,
-            is_detached,
-            repo_state,
-        });
-    }
+    let (_, _, _, ref_map) = refs_res?;
+    let parsed_raw = log_res?;
+    Ok(finalize_graph_response(
+        parsed_raw,
+        &ref_map,
+        limit,
+        skip,
+        search,
+        head_branch,
+        head_sha,
+        is_detached,
+        repo_state,
+    ))
+}
 
-    let ref_map = build_ref_map(&canonical, head_branch.as_deref()).await;
-
+async fn fetch_graph_log(
+    canonical: &Path,
+    limit: usize,
+    skip: usize,
+    search: Option<&str>,
+    branch: Option<&str>,
+    head_sha: Option<&str>,
+) -> Result<String> {
     let search_query = search.map(str::trim).filter(|s| !s.is_empty());
     let fetch_limit = if search_query.is_some() {
         2000usize
@@ -667,7 +949,8 @@ pub async fn get_graph(
         limit + 1
     };
 
-    let format_arg = "--format=%x1e%H%x00%P%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cI%x00%G?%x00%GS%x00%D";
+    let format_arg =
+        "--format=%x1e%H%x00%P%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cI%x00%G?%x00%GS%x00%D";
     let limit_str = fetch_limit.to_string();
     let skip_str = if search_query.is_some() {
         "0".to_string()
@@ -697,29 +980,45 @@ pub async fn get_graph(
     }
     args.push("--");
 
-    let out = match run_git_raw(Some(&canonical), &args, None, None).await {
-        Ok(o) => o,
+    match run_git_raw_readonly(Some(canonical), &args).await {
+        Ok(o) => Ok(o.stdout_lossy()),
         Err(GitError::CommandFailed { ref stderr, .. })
             if stderr.contains("does not have any commits yet")
                 || stderr.contains("bad default revision 'HEAD'") =>
         {
-            return Ok(GraphResponse {
-                nodes: Vec::new(),
-                max_lanes: 0,
-                has_more: false,
-                head_branch,
-                head_sha,
-                is_detached,
-                repo_state,
-            });
+            Ok(String::new())
         }
-        Err(e) => return Err(e),
-    };
+        Err(e) => Err(e),
+    }
+}
 
-    let raw_text = out.stdout_lossy();
-    let mut parsed_nodes = parse_log_records(&raw_text, &ref_map, head_sha.as_deref(), is_detached);
+#[allow(clippy::too_many_arguments)]
+fn finalize_graph_response(
+    raw_text: String,
+    ref_map: &HashMap<String, Vec<GraphRef>>,
+    limit: usize,
+    skip: usize,
+    search: Option<&str>,
+    head_branch: Option<String>,
+    head_sha: Option<String>,
+    is_detached: bool,
+    repo_state: RepoState,
+) -> GraphResponse {
+    if raw_text.trim().is_empty() {
+        return GraphResponse {
+            nodes: Vec::new(),
+            max_lanes: 0,
+            has_more: false,
+            head_branch,
+            head_sha,
+            is_detached,
+            repo_state,
+        };
+    }
 
-    if let Some(q) = search_query {
+    let mut parsed_nodes = parse_log_records(&raw_text, ref_map, head_sha.as_deref(), is_detached);
+
+    if let Some(q) = search.map(str::trim).filter(|s| !s.is_empty()) {
         let q_lower = q.to_lowercase();
         parsed_nodes.retain(|n| {
             n.sha.to_lowercase().contains(&q_lower)
@@ -760,7 +1059,7 @@ pub async fn get_graph(
         node.edges = nl.edges;
     }
 
-    Ok(GraphResponse {
+    GraphResponse {
         nodes: parsed_nodes,
         max_lanes: layout.max_lanes,
         has_more,
@@ -768,7 +1067,7 @@ pub async fn get_graph(
         head_sha,
         is_detached,
         repo_state,
-    })
+    }
 }
 
 fn parse_log_records(
@@ -853,70 +1152,147 @@ fn parse_log_records(
     nodes
 }
 
-async fn build_ref_map(repo: &Path, head_branch: Option<&str>) -> HashMap<String, Vec<GraphRef>> {
-    let mut map: HashMap<String, Vec<GraphRef>> = HashMap::new();
-    let out = run_git_raw(
+type CombinedRefs = (
+    Vec<BranchInfo>,
+    Vec<RemoteBranchInfo>,
+    Vec<TagInfo>,
+    HashMap<String, Vec<GraphRef>>,
+);
+
+/// Reads local branches, remote branches, tags, and commit ref decorations in a single `for-each-ref` call.
+async fn read_all_refs_combined(repo: &Path, head_branch: Option<&str>) -> Result<CombinedRefs> {
+    let out = run_git_raw_readonly(
         Some(repo),
         &[
             "for-each-ref",
-            "--format=%(objectname)%00%(*objectname)%00%(refname)",
+            "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(*objectname)%00%(objecttype)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)%00%(subject)%00%(taggername)%00%(creatordate:iso-strict)%00%(creatordate:unix)",
             "refs/heads",
             "refs/remotes",
             "refs/tags",
         ],
-        None,
-        None,
     )
-    .await;
+    .await?;
 
-    let Ok(out) = out else {
-        return map;
-    };
+    let mut local_branches = Vec::new();
+    let mut remote_branches = Vec::new();
+    let mut tags_with_ts: Vec<(i64, TagInfo)> = Vec::new();
+    let mut ref_map: HashMap<String, Vec<GraphRef>> = HashMap::new();
 
     for line in out.stdout_lossy().lines() {
-        let parts: Vec<&str> = line.split('\0').collect();
-        if parts.len() < 3 {
+        let p: Vec<&str> = line.split('\0').collect();
+        if p.len() < 12 {
             continue;
         }
-        let obj = parts[0].trim();
-        let peeled = parts[1].trim();
-        let refname = parts[2].trim();
+        let refname = p[0].trim();
+        let short = p[1].trim();
+        let obj = p[2].trim();
+        let peeled = p[3].trim();
+        let obj_type = p[4].trim();
+        let upstream_short = p[5].trim();
+        let upstream_track = p[6].trim();
+        let head_mark = p[7].trim();
+        let subject = p[8];
+        let tagger = p[9].trim();
+        let date_iso = p[10].trim();
+        let date_unix: i64 = p[11].trim().parse().unwrap_or(0);
+
         let target_sha = if !peeled.is_empty() { peeled } else { obj };
-        if target_sha.is_empty() {
-            continue;
-        }
 
         if let Some(name) = refname.strip_prefix("refs/heads/") {
-            let is_head = head_branch == Some(name);
-            map.entry(target_sha.to_string()).or_default().push(GraphRef {
-                name: name.to_string(),
-                ref_type: RefType::Local,
+            let (ahead, behind) = parse_track_counts(upstream_track);
+            let is_head = head_mark == "*" || head_branch == Some(name);
+            local_branches.push(BranchInfo {
+                name: short.to_string(),
+                sha: obj.to_string(),
+                upstream: if upstream_short.is_empty() {
+                    None
+                } else {
+                    Some(upstream_short.to_string())
+                },
+                ahead,
+                behind,
                 is_head,
             });
+            if !target_sha.is_empty() {
+                ref_map
+                    .entry(target_sha.to_string())
+                    .or_default()
+                    .push(GraphRef {
+                        name: name.to_string(),
+                        ref_type: RefType::Local,
+                        is_head,
+                    });
+            }
         } else if let Some(name) = refname.strip_prefix("refs/remotes/") {
-            if name.ends_with("/HEAD") {
+            if name.ends_with("/HEAD") || short.ends_with("/HEAD") {
                 continue;
             }
-            map.entry(target_sha.to_string()).or_default().push(GraphRef {
-                name: name.to_string(),
-                ref_type: RefType::Remote,
-                is_head: false,
+            let (remote, short_name) = match short.split_once('/') {
+                Some((r, s)) => (r.to_string(), s.to_string()),
+                None => (String::new(), short.to_string()),
+            };
+            remote_branches.push(RemoteBranchInfo {
+                name: short.to_string(),
+                remote,
+                short_name,
+                sha: obj.to_string(),
             });
+            if !target_sha.is_empty() {
+                ref_map
+                    .entry(target_sha.to_string())
+                    .or_default()
+                    .push(GraphRef {
+                        name: name.to_string(),
+                        ref_type: RefType::Remote,
+                        is_head: false,
+                    });
+            }
         } else if let Some(name) = refname.strip_prefix("refs/tags/") {
-            map.entry(target_sha.to_string()).or_default().push(GraphRef {
-                name: name.to_string(),
-                ref_type: RefType::Tag,
-                is_head: false,
-            });
+            let is_annotated = obj_type == "tag";
+            tags_with_ts.push((
+                date_unix,
+                TagInfo {
+                    name: short.to_string(),
+                    sha: target_sha.to_string(),
+                    is_annotated,
+                    message: if subject.is_empty() {
+                        None
+                    } else {
+                        Some(subject.to_string())
+                    },
+                    tagger: if tagger.is_empty() {
+                        None
+                    } else {
+                        Some(tagger.to_string())
+                    },
+                    date: if date_iso.is_empty() {
+                        None
+                    } else {
+                        Some(date_iso.to_string())
+                    },
+                },
+            ));
+            if !target_sha.is_empty() {
+                ref_map
+                    .entry(target_sha.to_string())
+                    .or_default()
+                    .push(GraphRef {
+                        name: name.to_string(),
+                        ref_type: RefType::Tag,
+                        is_head: false,
+                    });
+            }
         }
     }
 
-    // Put HEAD local branch first in each commit's ref list
-    for list in map.values_mut() {
+    tags_with_ts.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    let tags: Vec<TagInfo> = tags_with_ts.into_iter().map(|(_, t)| t).collect();
+
+    for list in ref_map.values_mut() {
         list.sort_by_key(|r| (!r.is_head, r.ref_type as u8));
     }
 
-    map
+    Ok((local_branches, remote_branches, tags, ref_map))
 }
 
 fn parse_decoration_fallback(dec: &str) -> Vec<GraphRef> {
@@ -960,15 +1336,17 @@ fn parse_decoration_fallback(dec: &str) -> Vec<GraphRef> {
 /// Parses `git status --porcelain=v2 --branch -z` into staged, unstaged, untracked, conflicted, and branch metadata.
 pub async fn get_status(repo: &Path) -> Result<StatusResponse> {
     let canonical = validate_repo_dir(repo).await?;
-    let out = run_git_raw(
-        Some(&canonical),
+    let repo_state = detect_repo_state(&canonical).await;
+    get_status_with_canonical(&canonical, repo_state).await
+}
+
+async fn get_status_with_canonical(canonical: &Path, repo_state: RepoState) -> Result<StatusResponse> {
+    let out = run_git_raw_readonly(
+        Some(canonical),
         &["status", "--porcelain=v2", "--branch", "-z"],
-        None,
-        None,
     )
     .await?;
 
-    let repo_state = detect_repo_state(&canonical).await;
     Ok(parse_porcelain_v2_z(&out.stdout, repo_state))
 }
 
@@ -1098,70 +1476,101 @@ fn push_xy_entries(
 /// Lists all local branches, remote branches, remotes, tags, stashes, worktrees, and submodules.
 pub async fn get_refs(repo: &Path) -> Result<RefsResponse> {
     let canonical = validate_repo_dir(repo).await?;
+    let (head_branch, _, _) = read_head_info(&canonical).await;
 
-    let (
-        local_branches,
-        remote_branches,
-        remotes,
-        tags,
-        stashes,
-        worktrees,
-        submodules,
-    ) = tokio::join!(
-        read_local_branches(&canonical),
-        read_remote_branches(&canonical),
-        read_remotes(&canonical),
-        read_tags(&canonical),
+    let (all_refs, remotes, stashes, worktrees, submodules) = tokio::join!(
+        read_all_refs_combined(&canonical, head_branch.as_deref()),
+        read_remotes_fast(&canonical),
         read_stashes(&canonical),
         read_worktrees(&canonical),
         read_submodules(&canonical),
     );
 
+    let (local_branches, remote_branches, tags, _) = all_refs?;
+
     Ok(RefsResponse {
-        local_branches: local_branches?,
-        remote_branches: remote_branches?,
+        local_branches,
+        remote_branches,
         remotes: remotes?,
-        tags: tags?,
+        tags,
         stashes: stashes?,
         worktrees: worktrees?,
         submodules: submodules?,
     })
 }
 
-async fn read_local_branches(repo: &Path) -> Result<Vec<BranchInfo>> {
-    let out = run_git_raw(
-        Some(repo),
-        &[
-            "for-each-ref",
-            "--format=%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)",
-            "refs/heads",
-        ],
-        None,
-        None,
-    )
-    .await?;
+/// Fetches commit graph, refs, and optional status in parallel while sharing a single `for-each-ref` call.
+pub async fn get_repo_snapshot(
+    repo: &Path,
+    limit: usize,
+    skip: usize,
+    search: Option<&str>,
+    branch: Option<&str>,
+    include_status: bool,
+) -> Result<RepoSnapshotResponse> {
+    let canonical = validate_repo_dir(repo).await?;
+    let limit = limit.clamp(1, 2000);
 
-    let mut branches = Vec::new();
-    for line in out.stdout_lossy().lines() {
-        let p: Vec<&str> = line.split('\0').collect();
-        if p.len() < 5 {
-            continue;
-        }
-        let (ahead, behind) = parse_track_counts(p[3]);
-        branches.push(BranchInfo {
-            name: p[0].to_string(),
-            sha: p[1].to_string(),
-            upstream: if p[2].is_empty() {
-                None
-            } else {
-                Some(p[2].to_string())
-            },
-            ahead,
-            behind,
-            is_head: p[4].trim() == "*",
-        });
+    if let Some(b) = branch.filter(|s| !s.trim().is_empty()) {
+        validate_ref_or_rev(b, "branch")?;
     }
-    Ok(branches)
+    if let Some(q) = search {
+        validate_text_no_nul(q, "search")?;
+    }
+
+    let (head_branch, head_sha, is_detached) = read_head_info(&canonical).await;
+    let repo_state = detect_repo_state(&canonical).await;
+
+    let (all_refs_res, log_res, remotes_res, stashes_res, worktrees_res, submodules_res, status_res) = tokio::join!(
+        read_all_refs_combined(&canonical, head_branch.as_deref()),
+        fetch_graph_log(&canonical, limit, skip, search, branch, head_sha.as_deref()),
+        read_remotes_fast(&canonical),
+        read_stashes(&canonical),
+        read_worktrees(&canonical),
+        read_submodules(&canonical),
+        async {
+            if include_status {
+                Some(get_status_with_canonical(&canonical, repo_state).await)
+            } else {
+                None
+            }
+        }
+    );
+
+    let (local_branches, remote_branches, tags, ref_map) = all_refs_res?;
+    let raw_log = log_res?;
+    let graph = finalize_graph_response(
+        raw_log,
+        &ref_map,
+        limit,
+        skip,
+        search,
+        head_branch,
+        head_sha,
+        is_detached,
+        repo_state,
+    );
+
+    let refs = RefsResponse {
+        local_branches,
+        remote_branches,
+        remotes: remotes_res?,
+        tags,
+        stashes: stashes_res?,
+        worktrees: worktrees_res?,
+        submodules: submodules_res?,
+    };
+
+    let status = match status_res {
+        Some(res) => Some(res?),
+        None => None,
+    };
+
+    Ok(RepoSnapshotResponse {
+        graph,
+        refs,
+        status,
+    })
 }
 
 fn parse_track_counts(track: &str) -> (usize, usize) {
@@ -1179,45 +1588,64 @@ fn parse_track_counts(track: &str) -> (usize, usize) {
     (ahead, behind)
 }
 
-async fn read_remote_branches(repo: &Path) -> Result<Vec<RemoteBranchInfo>> {
-    let out = run_git_raw(
-        Some(repo),
-        &[
-            "for-each-ref",
-            "--format=%(refname:short)%00%(objectname)",
-            "refs/remotes",
-        ],
-        None,
-        None,
-    )
-    .await?;
+/// Parses configured remotes directly from `.git/config`, falling back to `git remote -v` for complex configs.
+pub async fn read_remotes_fast(repo: &Path) -> Result<Vec<RemoteInfo>> {
+    if let Some(git_dir) = resolve_git_dir_fast(repo) {
+        let common_dir = resolve_common_git_dir(&git_dir);
+        if let Ok(cfg) = std::fs::read_to_string(common_dir.join("config")) {
+            if !has_complex_git_config(&cfg) {
+                let mut map: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+                let mut order: Vec<String> = Vec::new();
+                let mut current_remote: Option<String> = None;
 
-    let mut list = Vec::new();
-    for line in out.stdout_lossy().lines() {
-        let p: Vec<&str> = line.split('\0').collect();
-        if p.len() < 2 {
-            continue;
+                for line in cfg.lines() {
+                    if let Some((sec, sub)) = parse_ini_section_header(line) {
+                        current_remote = if sec == "remote" { sub } else { None };
+                        if let Some(ref name) = current_remote {
+                            if !map.contains_key(name) {
+                                order.push(name.clone());
+                                map.insert(name.clone(), (None, None));
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(ref name) = current_remote {
+                        if let Some((k, v)) = parse_git_config_kv(line) {
+                            if let Some(entry) = map.get_mut(name) {
+                                if k == "url" && entry.0.is_none() {
+                                    entry.0 = Some(v);
+                                } else if k == "pushurl" && entry.1.is_none() {
+                                    entry.1 = Some(v);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let remotes: Vec<RemoteInfo> = order
+                    .into_iter()
+                    .filter_map(|name| {
+                        map.remove(&name).and_then(|(url, pushurl)| {
+                            let fetch_url = url.or_else(|| pushurl.clone())?;
+                            let push_url = pushurl.unwrap_or_else(|| fetch_url.clone());
+                            Some(RemoteInfo {
+                                name,
+                                fetch_url,
+                                push_url,
+                            })
+                        })
+                    })
+                    .collect();
+                return Ok(remotes);
+            }
         }
-        let full = p[0];
-        if full.ends_with("/HEAD") {
-            continue;
-        }
-        let (remote, short_name) = match full.split_once('/') {
-            Some((r, s)) => (r.to_string(), s.to_string()),
-            None => (String::new(), full.to_string()),
-        };
-        list.push(RemoteBranchInfo {
-            name: full.to_string(),
-            remote,
-            short_name,
-            sha: p[1].to_string(),
-        });
     }
-    Ok(list)
+
+    read_remotes_git(repo).await
 }
 
-async fn read_remotes(repo: &Path) -> Result<Vec<RemoteInfo>> {
-    let out = run_git_raw(Some(repo), &["remote", "-v"], None, None).await?;
+async fn read_remotes_git(repo: &Path) -> Result<Vec<RemoteInfo>> {
+    let out = run_git_raw_readonly(Some(repo), &["remote", "-v"]).await?;
     let mut map: HashMap<String, (String, String)> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
 
@@ -1251,58 +1679,21 @@ async fn read_remotes(repo: &Path) -> Result<Vec<RemoteInfo>> {
         .collect())
 }
 
-async fn read_tags(repo: &Path) -> Result<Vec<TagInfo>> {
-    let out = run_git_raw(
-        Some(repo),
-        &[
-            "for-each-ref",
-            "--sort=-creatordate",
-            "--format=%(refname:short)%00%(objectname)%00%(*objectname)%00%(objecttype)%00%(subject)%00%(taggername)%00%(creatordate:iso-strict)",
-            "refs/tags",
-        ],
-        None,
-        None,
-    )
-    .await?;
-
-    let mut tags = Vec::new();
-    for line in out.stdout_lossy().lines() {
-        let p: Vec<&str> = line.split('\0').collect();
-        if p.len() < 7 {
-            continue;
-        }
-        let is_annotated = p[3] == "tag";
-        let sha = if !p[2].is_empty() { p[2] } else { p[1] };
-        tags.push(TagInfo {
-            name: p[0].to_string(),
-            sha: sha.to_string(),
-            is_annotated,
-            message: if p[4].is_empty() {
-                None
-            } else {
-                Some(p[4].to_string())
-            },
-            tagger: if p[5].is_empty() {
-                None
-            } else {
-                Some(p[5].to_string())
-            },
-            date: if p[6].is_empty() {
-                None
-            } else {
-                Some(p[6].to_string())
-            },
-        });
-    }
-    Ok(tags)
-}
-
 async fn read_stashes(repo: &Path) -> Result<Vec<StashInfo>> {
-    let out = run_git_raw(
+    if let Some(git_dir) = resolve_git_dir_fast(repo) {
+        let common_dir = resolve_common_git_dir(&git_dir);
+        if !has_reftable(&common_dir) {
+            let has_loose_stash = common_dir.join("refs").join("stash").is_file();
+            let has_packed_stash = resolve_ref_sha_fast(&common_dir, "refs/stash").is_some();
+            if !has_loose_stash && !has_packed_stash {
+                return Ok(Vec::new());
+            }
+        }
+    }
+
+    let out = run_git_raw_readonly(
         Some(repo),
         &["stash", "list", "--format=%H%x00%gd%x00%gs%x00%aI"],
-        None,
-        None,
     )
     .await?;
 
@@ -1336,7 +1727,21 @@ fn extract_stash_branch(msg: &str) -> Option<String> {
 }
 
 async fn read_worktrees(repo: &Path) -> Result<Vec<WorktreeInfo>> {
-    let out = run_git_raw(Some(repo), &["worktree", "list", "--porcelain"], None, None).await?;
+    if let Some(git_dir) = resolve_git_dir_fast(repo) {
+        let common_dir = resolve_common_git_dir(&git_dir);
+        if git_dir == common_dir && !common_dir.join("worktrees").exists() && repo.join(".git").is_dir() {
+            let (branch, head_sha, _) = read_head_info(repo).await;
+            return Ok(vec![WorktreeInfo {
+                path: clean_display_path(repo),
+                head_sha,
+                branch,
+                is_bare: false,
+                is_main: true,
+            }]);
+        }
+    }
+
+    let out = run_git_raw_readonly(Some(repo), &["worktree", "list", "--porcelain"]).await?;
     let mut worktrees = Vec::new();
     let mut cur_path: Option<String> = None;
     let mut cur_head: Option<String> = None;
@@ -1376,17 +1781,15 @@ async fn read_submodules(repo: &Path) -> Result<Vec<SubmoduleInfo>> {
     if !gitmodules_path.exists() {
         return Ok(Vec::new());
     }
-    let out = match run_git_raw(Some(repo), &["submodule", "status"], None, None).await {
+    let out = match run_git_raw_readonly(Some(repo), &["submodule", "status"]).await {
         Ok(o) => o,
         Err(_) => return Ok(Vec::new()),
     };
 
     let mut urls: HashMap<String, String> = HashMap::new();
-    if let Ok(cfg_out) = run_git_raw(
+    if let Ok(cfg_out) = run_git_raw_readonly(
         Some(repo),
         &["config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.url$"],
-        None,
-        None,
     )
     .await
     {
@@ -1434,7 +1837,7 @@ pub async fn get_commit_detail(repo: &Path, sha: &str) -> Result<CommitDetail> {
     validate_ref_or_rev(sha, "sha")?;
     let canonical = validate_repo_dir(repo).await?;
 
-    let show_out = run_git_raw(
+    let show_out = run_git_raw_readonly(
         Some(&canonical),
         &[
             "show",
@@ -1449,8 +1852,6 @@ pub async fn get_commit_detail(repo: &Path, sha: &str) -> Result<CommitDetail> {
             sha,
             "--",
         ],
-        None,
-        None,
     )
     .await?;
 
@@ -1642,7 +2043,7 @@ pub async fn get_diff(
         if let Some(p) = path {
             args.push(p);
         }
-        run_git_raw(Some(&canonical), &args, None, None)
+        run_git_raw_readonly(Some(&canonical), &args)
             .await?
             .stdout_lossy()
     } else if staged {
@@ -1651,7 +2052,7 @@ pub async fn get_diff(
             args.push("--");
             args.push(p);
         }
-        run_git_raw(Some(&canonical), &args, None, None)
+        run_git_raw_readonly(Some(&canonical), &args)
             .await?
             .stdout_lossy()
     } else {
@@ -1660,17 +2061,15 @@ pub async fn get_diff(
             args.push("--");
             args.push(p);
         }
-        let diff_out = run_git_raw(Some(&canonical), &args, None, None)
+        let diff_out = run_git_raw_readonly(Some(&canonical), &args)
             .await?
             .stdout_lossy();
         if diff_out.trim().is_empty() {
             if let Some(p) = path {
                 // Check if file is untracked; if so, synthesize its diff from disk
-                let ls_out = run_git_raw(
+                let ls_out = run_git_raw_readonly(
                     Some(&canonical),
                     &["ls-files", "--others", "--exclude-standard", "--", p],
-                    None,
-                    None,
                 )
                 .await?;
                 if !ls_out.stdout_lossy().trim().is_empty() {
@@ -1690,7 +2089,7 @@ pub async fn get_diff(
 /// Computes all file diffs for a given commit SHA.
 pub async fn get_commit_diffs(repo: &Path, sha: &str) -> Result<Vec<FileDiff>> {
     validate_ref_or_rev(sha, "sha")?;
-    let out = run_git_in_repo(
+    let out = run_git_in_repo_readonly(
         repo,
         &[
             "show",
@@ -1703,8 +2102,6 @@ pub async fn get_commit_diffs(repo: &Path, sha: &str) -> Result<Vec<FileDiff>> {
             sha,
             "--",
         ],
-        None,
-        None,
     )
     .await?;
     Ok(parse_diff_output(&out.stdout_lossy()))
@@ -1716,13 +2113,8 @@ pub async fn get_blame(repo: &Path, path: &str, rev: Option<&str>) -> Result<Bla
     let rev_val = rev.unwrap_or("HEAD");
     validate_ref_or_rev(rev_val, "rev")?;
 
-    let out = run_git_in_repo(
-        repo,
-        &["blame", "--porcelain", rev_val, "--", path],
-        None,
-        None,
-    )
-    .await?;
+    let out =
+        run_git_in_repo_readonly(repo, &["blame", "--porcelain", rev_val, "--", path]).await?;
 
     let lines = parse_blame_porcelain(&out.stdout_lossy());
     Ok(BlameResponse {
@@ -1803,11 +2195,9 @@ pub async fn get_reflog(repo: &Path, limit: usize) -> Result<Vec<ReflogEntry>> {
     let limit = limit.clamp(1, 500);
     let n_str = limit.to_string();
 
-    let out = match run_git_raw(
+    let out = match run_git_raw_readonly(
         Some(&canonical),
         &["reflog", "show", "-n", &n_str, "--format=%H%x00%gd%x00%gs%x00%cI"],
-        None,
-        None,
     )
     .await
     {
@@ -1925,8 +2315,8 @@ pub async fn compare_revisions(repo: &Path, base: &str, head: &str) -> Result<Co
     let numstat_args = ["diff", "--numstat", "-z", "-M", base, head, "--"];
     let namestatus_args = ["diff", "--name-status", "-z", "-M", base, head, "--"];
     let (numstat_res, namestatus_res) = tokio::join!(
-        run_git_raw(Some(&canonical), &numstat_args, None, None),
-        run_git_raw(Some(&canonical), &namestatus_args, None, None),
+        run_git_raw_readonly(Some(&canonical), &numstat_args),
+        run_git_raw_readonly(Some(&canonical), &namestatus_args),
     );
 
     let numstat_out = numstat_res?;
@@ -1955,20 +2345,19 @@ pub async fn get_file_history(
     let limit = limit.clamp(1, 500);
 
     let (head_branch, head_sha, is_detached) = read_head_info(&canonical).await;
-    let ref_map = build_ref_map(&canonical, head_branch.as_deref()).await;
 
     let n_str = limit.to_string();
     let format_arg =
         "--format=%x1e%H%x00%P%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cI%x00%G?%x00%GS%x00%D";
+    let log_args = ["log", "--follow", "-n", &n_str, format_arg, "--", path];
 
-    let out = match run_git_raw(
-        Some(&canonical),
-        &["log", "--follow", "-n", &n_str, format_arg, "--", path],
-        None,
-        None,
-    )
-    .await
-    {
+    let (refs_res, log_res) = tokio::join!(
+        read_all_refs_combined(&canonical, head_branch.as_deref()),
+        run_git_raw_readonly(Some(&canonical), &log_args),
+    );
+
+    let (_, _, _, ref_map) = refs_res.unwrap_or_default();
+    let out = match log_res {
         Ok(o) => o,
         Err(GitError::CommandFailed { ref stderr, .. })
             if stderr.contains("does not have any commits yet")
@@ -2110,11 +2499,9 @@ pub async fn get_git_config(
         GitConfigScope::Global => (None, "--global"),
     };
 
-    let raw_bytes = match run_git_raw(
+    let raw_bytes = match run_git_raw_readonly(
         repo_dir.as_deref(),
         &["config", scope_flag, "--list", "-z"],
-        None,
-        None,
     )
     .await
     {

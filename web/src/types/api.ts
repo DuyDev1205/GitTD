@@ -190,6 +190,12 @@ export interface RefsResponse {
   submodules: SubmoduleRef[];
 }
 
+export interface RepoSnapshotResponse {
+  graph: GraphResponse;
+  refs: RefsResponse;
+  status?: StatusResponse | null;
+}
+
 export interface CommitFileChange {
   path: string;
   old_path?: string;

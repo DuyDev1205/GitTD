@@ -23,8 +23,9 @@ pub use gpg::{
     validate_gpg_key_id, GpgConfigStatus, GpgKeyInfo,
 };
 pub use sanitize::{
-    validate_git_ref, validate_no_flag_injection, validate_remote_url, validate_repo_path,
-    verify_authorization_header, verify_bearer_token, EphemeralAskpass,
+    extract_http_origin, validate_git_ref, validate_no_flag_injection, validate_remote_url,
+    validate_repo_path, verify_authorization_header, verify_bearer_token, EphemeralAskpass,
+    EphemeralHttpAuth,
 };
 pub use scanner::{
     redact_secret, scan_file_content, scan_staged_git_diff, scan_text, scan_unified_diff,

@@ -1325,3 +1325,100 @@ async fn os_store_persists_provider_token_across_server_restart_without_vault() 
 
     state2.delete_token_from_os_store("gitlab:gitlab.com:oauth2");
 }
+
+#[tokio::test]
+async fn snapshot_endpoint_returns_graph_refs_and_optional_status() {
+    let (app, token, tmp) = setup_test_app().await;
+    let repo_dir = tmp.path().join("snapshot-repo");
+    let repo_str = repo_dir.to_string_lossy().into_owned();
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/init")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "path": repo_str, "default_branch": "main" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Seed initial commit + untracked file
+    std::fs::write(repo_dir.join("README.md"), "# Snapshot\n").unwrap();
+    for args in [
+        vec!["config", "user.name", "GitTD Tester"],
+        vec!["config", "user.email", "tester@gittd.local"],
+        vec!["add", "README.md"],
+        vec!["commit", "-m", "initial commit"],
+    ] {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    std::fs::write(repo_dir.join("notes.txt"), "untracked").unwrap();
+
+    let enc_repo: String = url::form_urlencoded::byte_serialize(repo_str.as_bytes()).collect();
+
+    // 1. include_status=true returns graph, refs, and populated status
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/git/snapshot?repo={enc_repo}&include_status=true"
+                ))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let snap_with_status = read_json(resp).await;
+    assert_eq!(snap_with_status["graph"]["nodes"].as_array().unwrap().len(), 1);
+    assert!(snap_with_status["refs"]["local_branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["name"] == "main" && b["is_head"] == true));
+    assert_eq!(snap_with_status["status"]["branch"], "main");
+    assert!(snap_with_status["status"]["untracked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["path"] == "notes.txt"));
+
+    // 2. include_status=false omits status while preserving graph & refs
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/git/snapshot?repo={enc_repo}&include_status=false"
+                ))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let snap_no_status = read_json(resp).await;
+    assert_eq!(snap_no_status["graph"]["nodes"].as_array().unwrap().len(), 1);
+    assert!(!snap_no_status["refs"]["local_branches"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(snap_no_status.get("status").is_none());
+}

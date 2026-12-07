@@ -237,6 +237,7 @@ export function App() {
     inspectorMode,
     selectedSha,
     commitDetail,
+    secretFindings,
   });
   latestStateRef.current = {
     search,
@@ -245,6 +246,7 @@ export function App() {
     inspectorMode,
     selectedSha,
     commitDetail,
+    secretFindings,
   };
   const reposRef = useRef<RepoSummary[]>(repos);
   reposRef.current = repos;
@@ -435,16 +437,21 @@ export function App() {
     setSearch('');
   }, []);
 
-  const evictRepoDerivedCaches = useCallback((repoPath: string) => {
-    const branchPrefix = `${repoPath}::`;
-    for (const k of branchGraphCacheRef.current.keys()) {
-      if (k.startsWith(branchPrefix)) branchGraphCacheRef.current.delete(k);
-    }
-    const commitPrefix = `${repoPath}:`;
-    for (const k of commitDetailCacheRef.current.keys()) {
-      if (k.startsWith(commitPrefix)) commitDetailCacheRef.current.delete(k);
-    }
-  }, []);
+  const evictRepoDerivedCaches = useCallback(
+    (repoPath: string, opts: { includeCommits?: boolean } = {}) => {
+      const branchPrefix = `${repoPath}::`;
+      for (const k of branchGraphCacheRef.current.keys()) {
+        if (k.startsWith(branchPrefix)) branchGraphCacheRef.current.delete(k);
+      }
+      if (opts.includeCommits) {
+        const commitPrefix = `${repoPath}:`;
+        for (const k of commitDetailCacheRef.current.keys()) {
+          if (k.startsWith(commitPrefix)) commitDetailCacheRef.current.delete(k);
+        }
+      }
+    },
+    [],
+  );
 
   const refreshGlobal = useCallback(async () => {
     const [sec, accs, keys] = await Promise.all([
@@ -498,6 +505,7 @@ export function App() {
         branchVal?: string | null;
         limitVal?: number;
         resetSelection?: boolean;
+        includeStatus?: boolean;
         seq?: number;
       } = {},
     ) => {
@@ -506,18 +514,49 @@ export function App() {
       const sVal = opts.searchVal !== undefined ? opts.searchVal : cur.search;
       const bVal = opts.branchVal !== undefined ? opts.branchVal : cur.branchFilter;
       const lVal = opts.limitVal !== undefined ? opts.limitVal : cur.graphLimit;
+      const wantStatus = (opts.includeStatus ?? true) || !statusRef.current;
 
       lastQueriedFilterRef.current = { repo: repoPath, search: sVal, branch: bVal ?? null };
 
-      const [g, st, rf] = await Promise.all([
-        api.getGraph(repoPath, { limit: lVal, skip: 0, search: sVal || undefined, branch: bVal || undefined }),
-        api.getStatus(repoPath),
-        api.getRefs(repoPath),
-      ]);
+      const snap = await api.getRepoSnapshot(repoPath, {
+        limit: lVal,
+        skip: 0,
+        search: sVal || undefined,
+        branch: bVal || undefined,
+        includeStatus: wantStatus,
+      });
       if (reqSeq !== switchSeqRef.current || repoPath !== activeRepoRef.current) return;
 
-      const secrets =
-        st.staged.length > 0 ? await api.scanStaged(repoPath).catch(() => []) : [];
+      const g = snap.graph;
+      const rf = snap.refs;
+      const prevSt = statusRef.current;
+      const headBranchRef = rf.local_branches.find((b) => b.is_head);
+      const st: StatusResponse = snap.status
+        ? snap.status
+        : {
+            ...(prevSt ?? {
+              branch: null,
+              upstream: null,
+              ahead: 0,
+              behind: 0,
+              staged: [],
+              unstaged: [],
+              untracked: [],
+              conflicted: [],
+              repo_state: 'clean',
+            }),
+            branch: g.head_branch ?? headBranchRef?.name ?? prevSt?.branch ?? null,
+            upstream: headBranchRef ? (headBranchRef.upstream ?? null) : (prevSt?.upstream ?? null),
+            ahead: headBranchRef?.ahead ?? prevSt?.ahead ?? 0,
+            behind: headBranchRef?.behind ?? prevSt?.behind ?? 0,
+            repo_state: g.repo_state ?? prevSt?.repo_state ?? 'clean',
+          };
+
+      const secrets = wantStatus
+        ? st.staged.length > 0
+          ? await api.scanStaged(repoPath).catch(() => [])
+          : []
+        : latestStateRef.current.secretFindings;
       if (reqSeq !== switchSeqRef.current || repoPath !== activeRepoRef.current) return;
 
       if (!sVal) {
@@ -539,14 +578,8 @@ export function App() {
       let nextSelectedSha: string | null = post.selectedSha;
       let nextCommitDetail: CommitDetailResponse | null = post.commitDetail;
 
-      const loadCommitDetailCached = async (sha: string) => {
-        const key = `${repoPath}:${sha}`;
-        const hit = commitDetailCacheRef.current.get(key);
-        if (hit) return hit;
-        const detail = await api.getCommitDetail(repoPath, sha).catch(() => null);
-        if (detail) commitDetailCacheRef.current.set(key, detail);
-        return detail;
-      };
+      const getCachedCommitDetail = (sha: string) =>
+        commitDetailCacheRef.current.get(`${repoPath}:${sha}`) ?? null;
 
       if (opts.resetSelection || (!currentShaStillValid && post.inspectorMode === 'commit')) {
         if (hasWip) {
@@ -556,7 +589,7 @@ export function App() {
         } else if (g.nodes[0]) {
           nextInspectorMode = 'commit';
           nextSelectedSha = g.nodes[0].sha;
-          nextCommitDetail = await loadCommitDetailCached(g.nodes[0].sha);
+          nextCommitDetail = getCachedCommitDetail(g.nodes[0].sha);
         } else {
           nextInspectorMode = 'wip';
           nextSelectedSha = null;
@@ -565,10 +598,11 @@ export function App() {
       } else if (!hasWip && g.nodes[0] && post.inspectorMode === 'wip' && !post.selectedSha) {
         nextInspectorMode = 'commit';
         nextSelectedSha = g.nodes[0].sha;
-        nextCommitDetail = await loadCommitDetailCached(g.nodes[0].sha);
+        nextCommitDetail = getCachedCommitDetail(g.nodes[0].sha);
       } else if (currentShaStillValid && post.selectedSha) {
-        const detail = await loadCommitDetailCached(post.selectedSha);
-        if (detail) nextCommitDetail = detail;
+        nextCommitDetail =
+          getCachedCommitDetail(post.selectedSha) ??
+          (post.commitDetail?.commit.sha === post.selectedSha ? post.commitDetail : null);
       }
 
       if (reqSeq !== switchSeqRef.current || repoPath !== activeRepoRef.current) return;
@@ -589,10 +623,14 @@ export function App() {
         });
       }
 
+      if (nextSelectedSha && !nextCommitDetail) {
+        void prefetchCommitDetail(nextSelectedSha);
+      }
+
       // Warm top 5 commits in background so initial clicks hit cache in 0ms
       for (const node of g.nodes.slice(0, 5)) {
         if (!commitDetailCacheRef.current.has(`${repoPath}:${node.sha}`)) {
-          prefetchCommitDetail(node.sha);
+          void prefetchCommitDetail(node.sha);
         }
       }
     },
@@ -884,13 +922,15 @@ export function App() {
       const repo = activeRepoRef.current;
       if (!repo) return;
       const chosenMode = modeOverride ?? pullMode;
+      const t0 = performance.now();
       setBusyAction('pull');
       try {
         const res = await api.remotePull(repo, { mode: chosenMode });
         setPushRejected(null);
         evictRepoDerivedCaches(repo);
-        await refreshRepoData(repo);
-        notify('success', res.summary || 'Pulled remote updates');
+        await refreshRepoData(repo, { includeStatus: res.updated || !statusRef.current });
+        const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
+        notify('success', `${res.summary || 'Pulled remote updates'} (${elapsedSec}s)`);
       } catch (e) {
         notify('error', e instanceof Error ? e.message : 'Pull failed');
       } finally {
@@ -904,15 +944,17 @@ export function App() {
     async (opts: { force_with_lease?: boolean } = {}) => {
       const repo = activeRepoRef.current;
       if (!repo) return;
+      const t0 = performance.now();
       setBusyAction('push');
       try {
         await api.remotePush(repo, opts);
         setPushRejected(null);
         evictRepoDerivedCaches(repo);
-        await refreshRepoData(repo);
+        await refreshRepoData(repo, { includeStatus: false });
+        const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
         notify(
           'success',
-          opts.force_with_lease ? 'Force-pushed branch (--force-with-lease)' : 'Pushed branch to remote',
+          `${opts.force_with_lease ? 'Force-pushed branch (--force-with-lease)' : 'Pushed branch to remote'} (${elapsedSec}s)`,
         );
       } catch (e) {
         if (e instanceof ApiError && e.code === 'push_rejected_behind') {
@@ -930,7 +972,7 @@ export function App() {
               can_fast_forward: (st?.ahead ?? 0) === 0,
             },
           );
-          await refreshRepoData(repo).catch(() => {});
+          await refreshRepoData(repo, { includeStatus: false }).catch(() => {});
           return;
         }
         notify('error', e instanceof Error ? e.message : 'Push failed');
@@ -946,13 +988,15 @@ export function App() {
       const repo = activeRepoRef.current;
       if (!repo) return;
       const chosenMode = modeOverride ?? pullMode;
+      const t0 = performance.now();
       setBusyAction('pull-and-push');
       try {
         const res = await api.remotePullAndPush(repo, { mode: chosenMode });
         setPushRejected(null);
         evictRepoDerivedCaches(repo);
-        await refreshRepoData(repo);
-        notify('success', res.summary || 'Pulled and pushed to remote');
+        await refreshRepoData(repo, { includeStatus: res.updated || !statusRef.current });
+        const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
+        notify('success', `${res.summary || 'Pulled and pushed to remote'} (${elapsedSec}s)`);
       } catch (e) {
         notify('error', e instanceof Error ? e.message : 'Pull & Push failed');
       } finally {
@@ -1001,7 +1045,7 @@ export function App() {
   const handleCloseRepo = useCallback(
     async (path: string) => {
       repoCacheRef.current.delete(path);
-      evictRepoDerivedCaches(path);
+      evictRepoDerivedCaches(path, { includeCommits: true });
       try {
         const r = await api.closeRepo(path);
         setRepos(r.recent);
@@ -1218,10 +1262,23 @@ export function App() {
     () => runGitAction('redo', () => api.redo(activeRepoRef.current!), 'Redid action'),
     [runGitAction],
   );
-  const handleFetch = useCallback(
-    () => runGitAction('fetch', () => api.remoteFetch(activeRepoRef.current!), 'Fetched all remotes'),
-    [runGitAction],
-  );
+  const handleFetch = useCallback(async () => {
+    const repo = activeRepoRef.current;
+    if (!repo) return;
+    const t0 = performance.now();
+    setBusyAction('fetch');
+    try {
+      await api.remoteFetch(repo);
+      evictRepoDerivedCaches(repo);
+      await refreshRepoData(repo, { includeStatus: false });
+      const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
+      notify('success', `Fetched all remotes (${elapsedSec}s)`);
+    } catch (e) {
+      notify('error', e instanceof Error ? e.message : 'Fetch failed');
+    } finally {
+      setBusyAction(null);
+    }
+  }, [evictRepoDerivedCaches, notify, refreshRepoData]);
   const handleCreateBranchPrompt = useCallback(() => {
     setPromptModal({
       title: 'Create New Branch',
@@ -1434,7 +1491,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.10');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.11');
 
   const commandList: CommandItem[] = useMemo(
     () => [

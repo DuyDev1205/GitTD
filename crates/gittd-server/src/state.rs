@@ -462,6 +462,82 @@ impl AppState {
         }
     }
 
+    pub async fn resolve_remote_auth_accounts(
+        &self,
+        account_id: Option<&str>,
+        remote_urls: &[String],
+    ) -> Vec<(String, StoredAccount)> {
+        let mut seen_origins = std::collections::HashSet::new();
+        let mut matched = Vec::new();
+        let allow_any_host_for_explicit_id = remote_urls.len() <= 1;
+
+        for url_str in remote_urls {
+            let Some(origin) = gittd_security::extract_http_origin(url_str) else {
+                continue;
+            };
+            if !seen_origins.insert(origin.clone()) {
+                continue;
+            }
+            let origin_host = url::Url::parse(&origin)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+
+            let target_id = {
+                let accounts = self.accounts.lock().await;
+                if let Some(id) = account_id {
+                    accounts
+                        .iter()
+                        .find(|a| {
+                            a.metadata.id == id
+                                && (allow_any_host_for_explicit_id
+                                    || origin_host
+                                        .as_deref()
+                                        .is_some_and(|h| a.host.eq_ignore_ascii_case(h)))
+                        })
+                        .or_else(|| {
+                            origin_host.as_deref().and_then(|h| {
+                                accounts
+                                    .iter()
+                                    .find(|a| {
+                                        a.host.eq_ignore_ascii_case(h)
+                                            && !a.token.expose().is_empty()
+                                    })
+                                    .or_else(|| {
+                                        accounts.iter().find(|a| a.host.eq_ignore_ascii_case(h))
+                                    })
+                            })
+                        })
+                        .map(|a| a.metadata.id.clone())
+                } else if let Some(ref host_lower) = origin_host {
+                    accounts
+                        .iter()
+                        .find(|a| {
+                            a.host.eq_ignore_ascii_case(host_lower)
+                                && !a.token.expose().is_empty()
+                        })
+                        .or_else(|| {
+                            accounts
+                                .iter()
+                                .find(|a| a.host.eq_ignore_ascii_case(host_lower))
+                        })
+                        .map(|a| a.metadata.id.clone())
+                } else {
+                    None
+                }
+            };
+
+            if let Some(id) = target_id {
+                if let AccountTokenLookup::Ready(acc) = self.ensure_account_token(&id).await {
+                    if !acc.token.expose().is_empty() {
+                        matched.push((origin, *acc));
+                    }
+                }
+            }
+        }
+
+        matched
+    }
+
     pub async fn try_save_token_to_vault(&self, account_id: &str, token: &str) {
         let mut vault = self.vault.lock().await;
         if vault.status().unlocked {

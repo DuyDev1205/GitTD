@@ -1,10 +1,13 @@
 use crate::error::{GitError, Result};
 use crate::git::{
-    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_raw, validate_path_arg,
-    validate_ref_name, validate_ref_or_rev, validate_remote_url, validate_repo_dir,
-    validate_text_no_nul,
+    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_raw, run_git_raw_readonly,
+    validate_path_arg, validate_ref_name, validate_ref_or_rev, validate_remote_url,
+    validate_repo_dir, validate_text_no_nul,
 };
-use crate::repo::read_head_info;
+use crate::repo::{
+    detect_repo_state, read_branch_remote_fast, read_fetch_head_sha_fast, read_head_info,
+    read_remotes_fast, RepoState,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -926,6 +929,25 @@ pub async fn stash_drop(repo: &Path, index: usize) -> Result<()> {
     Ok(())
 }
 
+fn push_remote_network_flags(args: &mut Vec<&str>, is_fetch_or_pull: bool) {
+    args.extend_from_slice(&[
+        "-c",
+        "protocol.version=2",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=false",
+    ]);
+    if is_fetch_or_pull {
+        args.extend_from_slice(&[
+            "-c",
+            "fetch.parallel=0",
+            "-c",
+            "fetch.negotiationAlgorithm=skipping",
+        ]);
+    }
+}
+
 /// Fetches updates from one or all remotes, using optional ephemeral `askpass_env`.
 pub async fn fetch(
     repo: &Path,
@@ -938,32 +960,41 @@ pub async fn fetch(
         validate_ref_name(r, "remote")?;
     }
     let canonical = validate_repo_dir(repo).await?;
+    let has_submodules = canonical.join(".gitmodules").exists();
 
-    let mut args = vec!["fetch"];
+    let mut args = Vec::new();
+    push_remote_network_flags(&mut args, true);
+    args.push("fetch");
     if prune {
         args.push("--prune");
     }
+    if !has_submodules {
+        args.push("--no-recurse-submodules");
+    }
+
+    let mut single_remote_name: Option<String> = None;
     if all {
-        args.push("--all");
-    } else if let Some(r) = remote {
-        args.push(r);
+        let remotes = read_remotes_fast(&canonical).await.unwrap_or_default();
+        if remotes.len() == 1 {
+            single_remote_name = Some(remotes[0].name.clone());
+        } else {
+            args.push("--all");
+            if remotes.len() > 1 {
+                args.push("--jobs=0");
+            }
+        }
+    }
+
+    if let Some(ref sr) = single_remote_name {
+        args.push(sr.as_str());
+    } else if !all {
+        if let Some(r) = remote {
+            args.push(r);
+        }
     }
 
     run_git_raw(Some(&canonical), &args, askpass_env, None).await?;
     Ok(())
-}
-
-async fn resolve_branch_remote(repo: &Path, branch: Option<&str>) -> String {
-    if let Some(b) = branch {
-        let key = format!("branch.{b}.remote");
-        if let Ok(out) = run_git_raw(Some(repo), &["config", "--get", &key], None, None).await {
-            let val = out.stdout_lossy().trim().to_string();
-            if !val.is_empty() {
-                return val;
-            }
-        }
-    }
-    "origin".to_string()
 }
 
 fn is_non_fast_forward_rejection(stderr: &str) -> bool {
@@ -989,19 +1020,19 @@ pub async fn pull_with_mode(
         validate_ref_name(b, "branch")?;
     }
     let canonical = validate_repo_dir(repo).await?;
+    let has_submodules = canonical.join(".gitmodules").exists();
 
-    let before_head = run_git_raw(Some(&canonical), &["rev-parse", "--verify", "HEAD"], None, None)
-        .await
-        .ok()
-        .map(|o| o.stdout_lossy().trim().to_string());
+    let before_head = read_head_info(&canonical).await.1;
 
     let resolved_remote = match (remote, branch) {
         (Some(r), _) => Some(r.to_string()),
-        (None, Some(b)) => Some(resolve_branch_remote(&canonical, Some(b)).await),
+        (None, Some(b)) => Some(read_branch_remote_fast(&canonical, b).await),
         (None, None) => None,
     };
 
-    let mut args = vec!["pull"];
+    let mut args = Vec::new();
+    push_remote_network_flags(&mut args, true);
+    args.push("pull");
     match mode {
         PullMode::FastForwardIfPossible => {
             args.push("--ff");
@@ -1014,6 +1045,9 @@ pub async fn pull_with_mode(
             args.push("--rebase");
         }
     }
+    if !has_submodules {
+        args.push("--no-recurse-submodules");
+    }
 
     if let Some(ref r) = resolved_remote {
         args.push(r.as_str());
@@ -1025,19 +1059,14 @@ pub async fn pull_with_mode(
     let out = run_git_raw(Some(&canonical), &args, askpass_env, None).await?;
     let out_text = out.stdout_lossy();
 
-    let after_head = run_git_raw(Some(&canonical), &["rev-parse", "--verify", "HEAD"], None, None)
-        .await
-        .ok()
-        .map(|o| o.stdout_lossy().trim().to_string());
-    let fetch_head = run_git_raw(
-        Some(&canonical),
-        &["rev-parse", "--verify", "FETCH_HEAD"],
-        None,
-        None,
-    )
-    .await
-    .ok()
-    .map(|o| o.stdout_lossy().trim().to_string());
+    let after_head = read_head_info(&canonical).await.1;
+    let fetch_head = match read_fetch_head_sha_fast(&canonical) {
+        Some(sha) => Some(sha),
+        None => run_git_raw_readonly(Some(&canonical), &["rev-parse", "--verify", "FETCH_HEAD"])
+            .await
+            .ok()
+            .map(|o| o.stdout_lossy().trim().to_string()),
+    };
 
     let updated = before_head != after_head;
     let fast_forwarded = updated
@@ -1101,14 +1130,20 @@ pub async fn push(
         validate_ref_name(b, "branch")?;
     }
     let canonical = validate_repo_dir(repo).await?;
+    let has_submodules = canonical.join(".gitmodules").exists();
 
     let resolved_remote_for_branch = match (remote, branch) {
         (Some(r), _) => Some(r.to_string()),
-        (None, Some(b)) => Some(resolve_branch_remote(&canonical, Some(b)).await),
+        (None, Some(b)) => Some(read_branch_remote_fast(&canonical, b).await),
         (None, None) => None,
     };
 
-    let mut args = vec!["push"];
+    let mut args = Vec::new();
+    push_remote_network_flags(&mut args, false);
+    args.push("push");
+    if !has_submodules {
+        args.push("--no-recurse-submodules");
+    }
     if force_with_lease {
         args.push("--force-with-lease");
     }
@@ -1139,27 +1174,30 @@ pub async fn push(
             };
             let resolved_remote = match remote {
                 Some(r) => r.to_string(),
-                None => resolve_branch_remote(&canonical, Some(&resolved_branch)).await,
+                None => read_branch_remote_fast(&canonical, &resolved_branch).await,
             };
 
-            // Refresh remote tracking ref so ahead/behind counts are accurate.
-            let _ = run_git_raw(
-                Some(&canonical),
-                &["fetch", &resolved_remote],
-                askpass_env,
-                None,
-            )
-            .await;
+            // Refresh only the rejected branch tracking ref so ahead/behind counts are accurate.
+            let mut fetch_args = Vec::new();
+            push_remote_network_flags(&mut fetch_args, true);
+            fetch_args.push("fetch");
+            fetch_args.push("--no-tags");
+            if !has_submodules {
+                fetch_args.push("--no-recurse-submodules");
+            }
+            fetch_args.push(resolved_remote.as_str());
+            if resolved_branch != "HEAD" {
+                fetch_args.push(resolved_branch.as_str());
+            }
+            let _ = run_git_raw(Some(&canonical), &fetch_args, askpass_env, None).await;
 
             let local_ref = format!("refs/heads/{resolved_branch}");
             let remote_ref = format!("refs/remotes/{resolved_remote}/{resolved_branch}");
             let range = format!("{local_ref}...{remote_ref}");
 
-            let (ahead, behind) = match run_git_raw(
+            let (ahead, behind) = match run_git_raw_readonly(
                 Some(&canonical),
                 &["rev-list", "--left-right", "--count", &range],
-                None,
-                None,
             )
             .await
             {
@@ -1205,23 +1243,26 @@ pub async fn pull_then_push(
     let pull_res = pull_with_mode(repo, remote, branch, mode, askpass_env).await?;
     let canonical = validate_repo_dir(repo).await?;
 
-    let unmerged = run_git_raw(
-        Some(&canonical),
-        &["diff", "--name-only", "--diff-filter=U"],
-        None,
-        None,
-    )
-    .await?;
-    let conflict_files = unmerged.stdout_lossy();
-    if !conflict_files.trim().is_empty() {
-        return Err(GitError::CommandFailed {
-            command: "pull_then_push".to_string(),
-            code: None,
-            stderr: format!(
-                "Pull left unmerged conflicts: {}",
-                conflict_files.trim().replace('\n', ", ")
-            ),
-        });
+    let skip_conflict_check = (!pull_res.updated || pull_res.fast_forwarded)
+        && detect_repo_state(&canonical).await == RepoState::Clean;
+
+    if !skip_conflict_check {
+        let unmerged = run_git_raw_readonly(
+            Some(&canonical),
+            &["diff", "--name-only", "--diff-filter=U"],
+        )
+        .await?;
+        let conflict_files = unmerged.stdout_lossy();
+        if !conflict_files.trim().is_empty() {
+            return Err(GitError::CommandFailed {
+                command: "pull_then_push".to_string(),
+                code: None,
+                stderr: format!(
+                    "Pull left unmerged conflicts: {}",
+                    conflict_files.trim().replace('\n', ", ")
+                ),
+            });
+        }
     }
 
     push(repo, remote, branch, false, set_upstream, tags, askpass_env).await?;

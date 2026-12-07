@@ -15,9 +15,9 @@ pub use diff::{
 };
 pub use error::{GitError, Result};
 pub use git::{
-    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_raw, validate_arg_safe,
-    validate_path_arg, validate_ref_name, validate_ref_or_rev, validate_remote_url,
-    validate_repo_dir, validate_text_no_nul, GitOutput,
+    clean_display_path, ensure_within_repo, run_git_in_repo, run_git_in_repo_readonly,
+    run_git_raw, run_git_raw_readonly, validate_arg_safe, validate_path_arg, validate_ref_name,
+    validate_ref_or_rev, validate_remote_url, validate_repo_dir, validate_text_no_nul, GitOutput,
 };
 pub use layout::{compute_layout, EdgeType, GraphEdge, GraphLayoutResult, LayoutInput, NodeLayout};
 pub use ops::{
@@ -30,10 +30,11 @@ pub use ops::{
 pub use repo::{
     browse_directory, clone_repo, compare_revisions, detect_repo_state, get_blame,
     get_commit_detail, get_commit_diffs, get_diff, get_file_history, get_git_config, get_graph,
-    get_reflog, get_refs, get_status, git_version, init_repo, open_repo, parse_blame_porcelain,
-    parse_porcelain_v2_z, set_git_config, BlameLine, BlameResponse, BranchInfo, BrowseResponse,
-    CommitDetail, CommitFileChange, CommitNode, CompareResponse, DirEntry, FileHistoryResponse,
-    GitConfigEntry, GitConfigResponse, GitConfigScope, GpgStatus, GraphRef, GraphResponse,
-    QuickPath, RefType, ReflogEntry, RefsResponse, RemoteBranchInfo, RemoteInfo, RepoInfo,
-    RepoState, StashInfo, StatusEntry, StatusResponse, SubmoduleInfo, TagInfo, WorktreeInfo,
+    get_reflog, get_refs, get_repo_snapshot, get_status, git_version, init_repo, open_repo,
+    parse_blame_porcelain, parse_porcelain_v2_z, read_remotes_fast, set_git_config, BlameLine,
+    BlameResponse, BranchInfo, BrowseResponse, CommitDetail, CommitFileChange, CommitNode,
+    CompareResponse, DirEntry, FileHistoryResponse, GitConfigEntry, GitConfigResponse,
+    GitConfigScope, GpgStatus, GraphRef, GraphResponse, QuickPath, RefType, ReflogEntry,
+    RefsResponse, RemoteBranchInfo, RemoteInfo, RepoInfo, RepoSnapshotResponse, RepoState,
+    StashInfo, StatusEntry, StatusResponse, SubmoduleInfo, TagInfo, WorktreeInfo,
 };

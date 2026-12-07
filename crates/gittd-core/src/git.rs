@@ -226,6 +226,21 @@ pub async fn run_git_raw(
     env_overrides: Option<&HashMap<String, String>>,
     stdin_bytes: Option<&[u8]>,
 ) -> Result<GitOutput> {
+    run_git_raw_inner(repo, args, env_overrides, stdin_bytes, false).await
+}
+
+/// Executes a read-only `git` command with `GIT_OPTIONAL_LOCKS=0` to avoid `index.lock` contention.
+pub async fn run_git_raw_readonly(repo: Option<&Path>, args: &[&str]) -> Result<GitOutput> {
+    run_git_raw_inner(repo, args, None, None, true).await
+}
+
+async fn run_git_raw_inner(
+    repo: Option<&Path>,
+    args: &[&str],
+    env_overrides: Option<&HashMap<String, String>>,
+    stdin_bytes: Option<&[u8]>,
+    optional_locks_zero: bool,
+) -> Result<GitOutput> {
     for arg in args {
         if arg.contains('\0') {
             return Err(GitError::ArgumentInjection {
@@ -242,13 +257,25 @@ pub async fn run_git_raw(
 
     // Ensure consistent, non-interactive output across locales and unquoted UTF-8 paths.
     cmd.args(["-c", "core.quotePath=false"]);
+    if env_overrides
+        .and_then(|envs| envs.get("GITTD_SKIP_CREDENTIAL_HELPER"))
+        .is_some_and(|v| v == "1")
+    {
+        cmd.args(["-c", "credential.helper="]);
+    }
     cmd.args(args);
 
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("LC_ALL", "C");
+    if optional_locks_zero {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
 
     if let Some(envs) = env_overrides {
         for (k, v) in envs {
+            if k == "GITTD_SKIP_CREDENTIAL_HELPER" {
+                continue;
+            }
             validate_text_no_nul(k, "env_key")?;
             validate_text_no_nul(v, "env_val")?;
             cmd.env(k, v);
@@ -307,4 +334,10 @@ pub async fn run_git_in_repo(
 ) -> Result<GitOutput> {
     let canonical = validate_repo_dir(repo).await?;
     run_git_raw(Some(&canonical), args, env_overrides, stdin_bytes).await
+}
+
+/// Validates `repo` is an existing git repository before running a read-only `git` command.
+pub async fn run_git_in_repo_readonly(repo: &Path, args: &[&str]) -> Result<GitOutput> {
+    let canonical = validate_repo_dir(repo).await?;
+    run_git_raw_readonly(Some(&canonical), args).await
 }

@@ -516,22 +516,33 @@ export const TopBar = memo(function TopBar({
           />
 
           {/* Split Labeled Pull */}
-          <div className="relative flex items-center">
-            <button
-              type="button"
-              disabled={!activeRepo || !!busyAction}
-              onClick={() => onPull(pullMode)}
-              title={`Pull (${pullMode.replace(/_/g, ' ')})`}
-              className="h-7 px-2 rounded-l-md flex items-center gap-1.5 text-xs font-medium text-secondary hover:text-primary hover:bg-hover disabled:opacity-35 transition cursor-pointer"
-            >
-              <ArrowDownToLine className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Pull</span>
-              {behind > 0 && (
-                <span className="px-1 rounded bg-sky-500/15 font-mono text-[10.5px] text-cyan-300">
-                  ↓{behind}
-                </span>
-              )}
-            </button>
+          {(() => {
+            const isPullBusy = busyAction === 'pull' || busyAction === 'pull-and-push';
+            return (
+              <div className="relative flex items-center">
+                <button
+                  type="button"
+                  disabled={!activeRepo || !!busyAction}
+                  onClick={() => onPull(pullMode)}
+                  title={`Pull (${pullMode.replace(/_/g, ' ')})`}
+                  className={`h-7 px-2 rounded-l-md flex items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
+                    isPullBusy
+                      ? 'bg-cyan-500/15 text-cyan-300'
+                      : 'text-secondary hover:text-primary hover:bg-hover disabled:opacity-35'
+                  }`}
+                >
+                  {isPullBusy ? (
+                    <RefreshCw className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+                  ) : (
+                    <ArrowDownToLine className="w-3.5 h-3.5 text-cyan-400" />
+                  )}
+                  <span>{isPullBusy ? 'Pulling...' : 'Pull'}</span>
+                  {behind > 0 && (
+                    <span className="px-1 rounded bg-sky-500/15 font-mono text-[10.5px] text-cyan-300">
+                      ↓{behind}
+                    </span>
+                  )}
+                </button>
             <button
               type="button"
               disabled={!activeRepo || !!busyAction}
@@ -572,25 +583,38 @@ export const TopBar = memo(function TopBar({
                 })}
               </div>
             )}
-          </div>
+              </div>
+            );
+          })()}
 
           {/* Split Labeled Push */}
-          <div className="relative flex items-center">
-            <button
-              type="button"
-              disabled={!activeRepo || !!busyAction}
-              onClick={() => onPush()}
-              title="Push current branch"
-              className="h-7 px-2 rounded-l-md flex items-center gap-1.5 text-xs font-medium text-secondary hover:text-primary hover:bg-hover disabled:opacity-35 transition cursor-pointer"
-            >
-              <ArrowUpFromLine className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Push</span>
-              {ahead > 0 && (
-                <span className="px-1 rounded bg-emerald-500/15 font-mono text-[10.5px] text-emerald-300">
-                  ↑{ahead}
-                </span>
-              )}
-            </button>
+          {(() => {
+            const isPushBusy = busyAction === 'push' || busyAction === 'pull-and-push';
+            return (
+              <div className="relative flex items-center">
+                <button
+                  type="button"
+                  disabled={!activeRepo || !!busyAction}
+                  onClick={() => onPush()}
+                  title="Push current branch"
+                  className={`h-7 px-2 rounded-l-md flex items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
+                    isPushBusy
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'text-secondary hover:text-primary hover:bg-hover disabled:opacity-35'
+                  }`}
+                >
+                  {isPushBusy ? (
+                    <RefreshCw className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
+                  ) : (
+                    <ArrowUpFromLine className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  <span>{isPushBusy ? 'Pushing...' : 'Push'}</span>
+                  {ahead > 0 && (
+                    <span className="px-1 rounded bg-emerald-500/15 font-mono text-[10.5px] text-emerald-300">
+                      ↑{ahead}
+                    </span>
+                  )}
+                </button>
             <button
               type="button"
               disabled={!activeRepo || !!busyAction}
@@ -601,11 +625,11 @@ export const TopBar = memo(function TopBar({
               <ChevronDown className="w-3 h-3" />
             </button>
 
-            {openMenu === 'push' && (
-              <div className="absolute left-0 top-full mt-1.5 z-50 w-56 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
+                {openMenu === 'push' && (
+                  <div className="absolute left-0 top-full mt-1.5 z-50 w-56 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
                     setOpenMenu(null);
                     onPush();
                   }}
@@ -636,7 +660,9 @@ export const TopBar = memo(function TopBar({
                 </button>
               </div>
             )}
-          </div>
+              </div>
+            );
+          })()}
 
           <div className="w-px h-4 bg-subtle mx-1" />
           <LabeledActionBtn

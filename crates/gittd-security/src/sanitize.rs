@@ -1,14 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use sha2::Sha256;
-use std::sync::OnceLock;
 use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use crate::error::SecurityError;
 use crate::vault::SecretString;
@@ -411,6 +414,215 @@ impl EphemeralAskpass {
     }
 }
 
+/// Extract a normalized HTTP(S) origin (`https://<host>[:port]/` or `http://<host>[:port]/`)
+/// from a Git remote URL or origin string.
+///
+/// Strips any embedded `user[:pass]@` userinfo, lowercases scheme and host, preserves any
+/// explicit port, and always ends with `/`. Returns `None` for SSH (`git@...`, `ssh://...`),
+/// `git://`, `file://`, local paths, or invalid/control-character URLs.
+pub fn extract_http_origin(remote_url: &str) -> Option<String> {
+    if remote_url.is_empty()
+        || remote_url.starts_with('-')
+        || remote_url
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+
+    let (scheme, rest) = remote_url.split_once("://")?;
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower != "https" && scheme_lower != "http" {
+        return None;
+    }
+
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() {
+        return None;
+    }
+
+    // Strip embedded `user[:pass]@` userinfo if present.
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+
+    if host_port.is_empty()
+        || host_port.starts_with('-')
+        || host_port.contains('\\')
+        || host_port.contains('@')
+    {
+        return None;
+    }
+
+    if host_port.starts_with('[') {
+        let close = host_port.find(']')?;
+        let host_part = &host_port[..=close];
+        if host_part.len() <= 2 {
+            return None;
+        }
+        let after = &host_port[close + 1..];
+        if !after.is_empty() {
+            let port_str = after.strip_prefix(':')?;
+            if port_str.is_empty() || port_str.parse::<u16>().is_err() {
+                return None;
+            }
+        }
+    } else if let Some((host_part, port_str)) = host_port.split_once(':') {
+        if host_part.is_empty()
+            || port_str.is_empty()
+            || port_str.contains(':')
+            || port_str.parse::<u16>().is_err()
+        {
+            return None;
+        }
+    }
+
+    Some(format!("{scheme_lower}://{}/", host_port.to_ascii_lowercase()))
+}
+
+#[derive(Clone)]
+struct HttpAuthEntry {
+    origin: String,
+    header_value: SecretString,
+}
+
+impl std::fmt::Debug for HttpAuthEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpAuthEntry")
+            .field("origin", &self.origin)
+            .field("header_value", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Pre-emptive HTTP Basic `extraHeader` credential injector via `GIT_CONFIG_COUNT` /
+/// `GIT_CONFIG_KEY_{n}` / `GIT_CONFIG_VALUE_{n}` so `git` sends auth on the first request
+/// without an extra 401 roundtrip or spawning `git-credential-manager`.
+///
+/// Header values are stored inside [`SecretString`] (zeroized on drop) and redacted in `Debug`.
+#[derive(Clone)]
+pub struct EphemeralHttpAuth {
+    entries: Vec<HttpAuthEntry>,
+}
+
+impl std::fmt::Debug for EphemeralHttpAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EphemeralHttpAuth")
+            .field("entries", &self.entries)
+            .finish()
+    }
+}
+
+impl EphemeralHttpAuth {
+    /// Build scoped HTTP Basic `extraHeader` entries from `(origin_or_remote_url, username, secret)`.
+    ///
+    /// Normalizes each origin with [`extract_http_origin`] and deduplicates by normalized origin
+    /// (first entry wins).
+    pub fn from_entries(entries: &[(String, String, String)]) -> Result<Self, SecurityError> {
+        let mut seen = HashSet::new();
+        let mut parsed = Vec::with_capacity(entries.len());
+
+        for (raw_url, username, secret) in entries {
+            let origin = extract_http_origin(raw_url).ok_or_else(|| {
+                SecurityError::InvalidInput(format!(
+                    "invalid HTTP(S) origin or remote URL: {raw_url}"
+                ))
+            })?;
+
+            if username
+                .chars()
+                .any(|c| c == '\0' || c == '\r' || c == '\n' || c.is_control())
+            {
+                return Err(SecurityError::InvalidInput(
+                    "HTTP auth username cannot contain NUL or control characters".to_string(),
+                ));
+            }
+            if username.contains(':') {
+                return Err(SecurityError::InvalidInput(
+                    "HTTP auth username cannot contain ':'".to_string(),
+                ));
+            }
+            if secret.is_empty() {
+                return Err(SecurityError::InvalidInput(
+                    "HTTP auth secret cannot be empty".to_string(),
+                ));
+            }
+            if secret
+                .chars()
+                .any(|c| c == '\0' || c == '\r' || c == '\n' || c.is_control())
+            {
+                return Err(SecurityError::InvalidInput(
+                    "HTTP auth secret cannot contain NUL or control characters".to_string(),
+                ));
+            }
+
+            if !seen.insert(origin.clone()) {
+                continue;
+            }
+
+            let raw_creds = Zeroizing::new(format!("{username}:{secret}"));
+            let encoded = Zeroizing::new(B64.encode(raw_creds.as_bytes()));
+            let header_val = SecretString::new(format!("Authorization: Basic {}", *encoded));
+
+            parsed.push(HttpAuthEntry {
+                origin,
+                header_value: header_val,
+            });
+        }
+
+        Ok(Self { entries: parsed })
+    }
+
+    /// Number of deduplicated origin auth entries.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if no origin entries are present.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Environment variables to attach to a child `git` process, preserving any existing
+    /// `GIT_CONFIG_COUNT` entries in the current process environment.
+    pub fn env_map(&self) -> BTreeMap<String, String> {
+        let base_count = std::env::var("GIT_CONFIG_COUNT")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        self.env_map_with_base(base_count)
+    }
+
+    /// Environment variables starting at an explicit `base_count` index.
+    pub fn env_map_with_base(&self, base_count: usize) -> BTreeMap<String, String> {
+        let mut env = BTreeMap::new();
+        for (offset, entry) in self.entries.iter().enumerate() {
+            let idx = base_count + offset;
+            env.insert(
+                format!("GIT_CONFIG_KEY_{idx}"),
+                format!("http.{}.extraHeader", entry.origin),
+            );
+            env.insert(
+                format!("GIT_CONFIG_VALUE_{idx}"),
+                entry.header_value.expose_secret().to_string(),
+            );
+        }
+        env.insert(
+            "GIT_CONFIG_COUNT".to_string(),
+            (base_count + self.entries.len()).to_string(),
+        );
+        env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
+        env.insert("GITTD_SKIP_CREDENTIAL_HELPER".to_string(), "1".to_string());
+        env
+    }
+
+    /// Convenience list of `(key, value)` environment pairs for `Command::envs`.
+    pub fn env_vars(&self) -> Vec<(String, String)> {
+        self.env_map().into_iter().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,5 +815,155 @@ mod tests {
         // Rejects control characters in username
         assert!(EphemeralAskpass::with_username("bad\nuser", secret).is_err());
         assert!(EphemeralAskpass::with_username("bad\0user", secret).is_err());
+    }
+
+    #[test]
+    fn extract_http_origin_normalizes_and_rejects_non_http() {
+        assert_eq!(
+            extract_http_origin("https://GitHub.com/DuyDev1205/GitTD.git").as_deref(),
+            Some("https://github.com/")
+        );
+        assert_eq!(
+            extract_http_origin("HTTPS://oauth2:secret@GitLab.Example.COM:8443/group/sub/repo.git")
+                .as_deref(),
+            Some("https://gitlab.example.com:8443/")
+        );
+        assert_eq!(
+            extract_http_origin("http://User@127.0.0.1:8080/repo").as_deref(),
+            Some("http://127.0.0.1:8080/")
+        );
+        assert_eq!(
+            extract_http_origin("https://[::1]:9443/org/repo.git").as_deref(),
+            Some("https://[::1]:9443/")
+        );
+
+        for non_http in [
+            "",
+            "git@github.com:DuyDev1205/GitTD.git",
+            "ssh://git@gitlab.com/group/repo.git",
+            "git://example.com/repo.git",
+            "file:///tmp/repo",
+            "/local/path/repo",
+            "C:\\Users\\dev\\repo",
+            "https://github.com/repo\n",
+            "https://github.com/repo\0",
+            "-https://github.com/repo",
+            "https://github.com:notaport/repo",
+            "https://",
+        ] {
+            assert_eq!(
+                extract_http_origin(non_http),
+                None,
+                "expected None for {non_http:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ephemeral_http_auth_builds_deduped_headers_redacts_debug_and_rejects_bad_inputs() {
+        let token1 = concat!("glpat-", "FirstToken123456");
+        let token2 = concat!("ghp_", "SecondToken654321");
+
+        let auth = EphemeralHttpAuth::from_entries(&[
+            (
+                "https://oauth2@GitLab.com/org/repo-a.git".to_string(),
+                "oauth2".to_string(),
+                token1.to_string(),
+            ),
+            (
+                // Duplicate normalized origin -> first wins
+                "https://gitlab.com/other/repo-b.git".to_string(),
+                "other".to_string(),
+                "ignored-second".to_string(),
+            ),
+            (
+                "https://github.com:8443/DuyDev1205/GitTD.git".to_string(),
+                "x-access-token".to_string(),
+                token2.to_string(),
+            ),
+        ])
+        .unwrap();
+
+        assert_eq!(auth.len(), 2);
+        assert!(!auth.is_empty());
+
+        // Debug must redact header values and never expose raw tokens or base64 creds
+        let dbg = format!("{auth:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains(token1));
+        assert!(!dbg.contains(token2));
+        assert!(!dbg.contains("Basic "));
+
+        let env_default = auth.env_map();
+        assert_eq!(
+            env_default.get("GIT_CONFIG_COUNT").map(String::as_str),
+            Some("2")
+        );
+        assert_eq!(
+            env_default.get("GIT_CONFIG_KEY_0").map(String::as_str),
+            Some("http.https://gitlab.com/.extraHeader")
+        );
+
+        let env = auth.env_map_with_base(2);
+        assert_eq!(env.get("GIT_CONFIG_COUNT").map(String::as_str), Some("4"));
+        assert_eq!(env.get("GIT_TERMINAL_PROMPT").map(String::as_str), Some("0"));
+        assert_eq!(
+            env.get("GITTD_SKIP_CREDENTIAL_HELPER").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            env.get("GIT_CONFIG_KEY_2").map(String::as_str),
+            Some("http.https://gitlab.com/.extraHeader")
+        );
+        assert_eq!(
+            env.get("GIT_CONFIG_VALUE_2").map(String::as_str),
+            Some(format!("Authorization: Basic {}", B64.encode(format!("oauth2:{token1}"))).as_str())
+        );
+        assert_eq!(
+            env.get("GIT_CONFIG_KEY_3").map(String::as_str),
+            Some("http.https://github.com:8443/.extraHeader")
+        );
+        assert_eq!(
+            env.get("GIT_CONFIG_VALUE_3").map(String::as_str),
+            Some(
+                format!(
+                    "Authorization: Basic {}",
+                    B64.encode(format!("x-access-token:{token2}"))
+                )
+                .as_str()
+            )
+        );
+
+        // Rejects invalid origin, ':' in username, control chars, and empty secret
+        assert!(EphemeralHttpAuth::from_entries(&[(
+            "git@github.com:org/repo.git".to_string(),
+            "oauth2".to_string(),
+            "secret".to_string(),
+        )])
+        .is_err());
+        assert!(EphemeralHttpAuth::from_entries(&[(
+            "https://github.com/org/repo.git".to_string(),
+            "user:colon".to_string(),
+            "secret".to_string(),
+        )])
+        .is_err());
+        assert!(EphemeralHttpAuth::from_entries(&[(
+            "https://github.com/org/repo.git".to_string(),
+            "user\n".to_string(),
+            "secret".to_string(),
+        )])
+        .is_err());
+        assert!(EphemeralHttpAuth::from_entries(&[(
+            "https://github.com/org/repo.git".to_string(),
+            "oauth2".to_string(),
+            "".to_string(),
+        )])
+        .is_err());
+        assert!(EphemeralHttpAuth::from_entries(&[(
+            "https://github.com/org/repo.git".to_string(),
+            "oauth2".to_string(),
+            "sec\r\nret".to_string(),
+        )])
+        .is_err());
     }
 }

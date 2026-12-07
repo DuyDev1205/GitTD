@@ -37,6 +37,7 @@ import type {
   ReflogResponse,
   RefsResponse,
   RemoteRepo,
+  RepoSnapshotResponse,
   RepoSummary,
   ReposResponse,
   SecretFinding,
@@ -364,6 +365,33 @@ class GitTdApiClient {
     return this.request<RefsResponse>(`/api/v1/git/refs?repo=${encodeURIComponent(repo)}`);
   }
 
+  async getRepoSnapshot(
+    repo: string,
+    opts: {
+      limit?: number;
+      skip?: number;
+      search?: string;
+      branch?: string;
+      includeStatus?: boolean;
+    } = {},
+  ): Promise<RepoSnapshotResponse> {
+    const qs = new URLSearchParams({
+      repo,
+      limit: String(opts.limit ?? 300),
+      skip: String(opts.skip ?? 0),
+      include_status: String(opts.includeStatus ?? true),
+    });
+    if (opts.search) qs.set('search', opts.search);
+    if (opts.branch) qs.set('branch', opts.branch);
+    const res = await this.request<RepoSnapshotResponse>(`/api/v1/git/snapshot?${qs.toString()}`);
+    if (res.graph) {
+      res.graph.nodes = (res.graph.nodes ?? []).map((n) =>
+        normalizeCommitNode(n, res.graph.head_branch),
+      );
+    }
+    return res;
+  }
+
   async getCommitDetail(repo: string, sha: string): Promise<CommitDetailResponse> {
     const res = await this.request<CommitDetailResponse>(
       `/api/v1/git/commit/${encodeURIComponent(sha)}?repo=${encodeURIComponent(repo)}`,
@@ -570,7 +598,7 @@ class GitTdApiClient {
   async remoteFetch(repo: string, remote?: string, account_id?: string): Promise<void> {
     await this.request('/api/v1/git/remote/fetch', {
       method: 'POST',
-      body: JSON.stringify({ repo, remote, account_id }),
+      body: JSON.stringify({ repo, remote, all: !remote, prune: true, account_id }),
     });
   }
 

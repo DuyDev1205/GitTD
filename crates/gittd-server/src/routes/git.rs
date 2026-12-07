@@ -8,20 +8,23 @@ use gittd_core::{
     add_remote, checkout_branch, cherry_pick, commit_changes, compare_revisions, create_branch,
     create_tag, delete_branch, delete_tag, discard, fetch, get_blame, get_commit_detail, get_diff,
     get_file_conflicts, get_file_history, get_git_config, get_graph, get_reflog, get_refs,
-    get_status, merge, pull_then_push, pull_with_mode, push, rebase, redo, remove_remote,
-    rename_branch, reset, resolve_conflict, restore_file_from_commit, revert, set_git_config,
-    stage, stash_apply, stash_drop, stash_save, undo, unstage, CompareResponse, FileDiff,
-    GitConfigResponse, GitConfigScope, PullMode, ResetMode, StatusResponse, UndoRedoResult,
+    get_repo_snapshot, get_status, merge, pull_then_push, pull_with_mode, push, read_remotes_fast,
+    rebase, redo, remove_remote, rename_branch, reset, resolve_conflict, restore_file_from_commit,
+    revert, set_git_config, stage, stash_apply, stash_drop, stash_save, undo, unstage,
+    CompareResponse, FileDiff, GitConfigResponse, GitConfigScope, GitError, PullMode, ResetMode,
+    StatusResponse, UndoRedoResult,
 };
-use gittd_security::{scan_staged_git_diff, EphemeralAskpass, SecretFinding};
+use gittd_providers::ProviderKind;
+use gittd_security::{scan_staged_git_diff, EphemeralHttpAuth, SecretFinding};
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{
     BlameResponseDto, CommitDetailDto, ConflictFileResponseDto, FileHistoryResponseDto,
-    GraphResponseDto, ReflogResponseDto, RefsResponseDto,
+    GraphResponseDto, ReflogResponseDto, RefsResponseDto, RepoSnapshotDto,
 };
 use crate::error::ApiError;
-use crate::state::AppState;
+use crate::routes::providers::try_refresh_gitlab_pkce_account;
+use crate::state::{git_username_for, AppState, StoredAccount};
 
 #[derive(Debug, Deserialize)]
 pub struct RepoQuery {
@@ -35,6 +38,16 @@ pub struct GraphQuery {
     pub skip: Option<usize>,
     pub search: Option<String>,
     pub branch: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SnapshotQuery {
+    pub repo: String,
+    pub limit: Option<usize>,
+    pub skip: Option<usize>,
+    pub search: Option<String>,
+    pub branch: Option<String>,
+    pub include_status: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -361,35 +374,136 @@ fn default_true() -> bool {
     true
 }
 
-async fn resolve_remote_askpass(
-    state: &AppState,
-    repo_path: &Path,
-    remote_name: Option<&str>,
-    account_id: Option<&str>,
-) -> Result<Option<EphemeralAskpass>, ApiError> {
-    let mut remote_url = None;
-    if let Ok(refs) = get_refs(repo_path).await {
-        let target_remote = remote_name.unwrap_or("origin");
-        if let Some(r) = refs
-            .remotes
+pub(crate) fn is_git_http_auth_error(err: &GitError) -> bool {
+    match err {
+        GitError::CommandFailed { stderr, .. } => {
+            let lower = stderr.to_ascii_lowercase();
+            [
+                "authentication failed",
+                "http basic: access denied",
+                "invalid_token",
+                "returned error: 401",
+                "status code 401",
+                "could not read username",
+                "terminal prompts disabled",
+            ]
             .iter()
-            .find(|r| r.name == target_remote)
-            .or_else(|| refs.remotes.first())
-        {
-            remote_url = Some(r.fetch_url.clone());
+            .any(|pat| lower.contains(pat))
         }
-    }
-    let creds = state
-        .resolve_askpass_credentials(account_id, remote_url.as_deref())
-        .await;
-    match creds {
-        Some((user, sec)) => Ok(Some(EphemeralAskpass::with_username(&user, &sec)?)),
-        None => Ok(None),
+        _ => false,
     }
 }
 
-fn askpass_to_hashmap(askpass: Option<&EphemeralAskpass>) -> Option<HashMap<String, String>> {
-    askpass.map(|a| a.env_map().into_iter().collect())
+async fn collect_target_remote_urls(
+    repo_path: &Path,
+    remote_name: Option<&str>,
+    fetch_all: bool,
+) -> Vec<String> {
+    let Ok(remotes) = read_remotes_fast(repo_path).await else {
+        return Vec::new();
+    };
+    let mut urls = Vec::new();
+    if fetch_all && remote_name.is_none() {
+        for r in remotes {
+            if !r.fetch_url.trim().is_empty() && !urls.contains(&r.fetch_url) {
+                urls.push(r.fetch_url);
+            }
+        }
+        return urls;
+    }
+
+    let target_remote = remote_name.unwrap_or("origin");
+    if let Some(r) = remotes
+        .iter()
+        .find(|r| r.name == target_remote)
+        .or_else(|| remotes.first())
+    {
+        if !r.fetch_url.trim().is_empty() {
+            urls.push(r.fetch_url.clone());
+        }
+        if !r.push_url.trim().is_empty() && !urls.contains(&r.push_url) {
+            urls.push(r.push_url.clone());
+        }
+    }
+    urls
+}
+
+fn build_http_auth_env(
+    matched: &[(String, StoredAccount)],
+) -> Result<Option<HashMap<String, String>>, ApiError> {
+    let entries: Vec<(String, String, String)> = matched
+        .iter()
+        .filter(|(_, acc)| !acc.token.expose().is_empty())
+        .map(|(origin, acc)| {
+            (
+                origin.clone(),
+                git_username_for(acc),
+                acc.token.expose().to_string(),
+            )
+        })
+        .collect();
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let auth = EphemeralHttpAuth::from_entries(&entries)?;
+    Ok(Some(auth.env_map().into_iter().collect()))
+}
+
+pub(crate) async fn run_git_op_with_urls_fast_auth<T, F, Fut>(
+    state: &AppState,
+    account_id: Option<&str>,
+    urls: &[String],
+    mut op: F,
+) -> Result<T, ApiError>
+where
+    F: FnMut(Option<HashMap<String, String>>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, GitError>>,
+{
+    let mut matched = state.resolve_remote_auth_accounts(account_id, urls).await;
+    let env_map = build_http_auth_env(&matched)?;
+
+    match op(env_map.clone()).await {
+        Ok(val) => Ok(val),
+        Err(err) if env_map.is_some() && is_git_http_auth_error(&err) => {
+            let mut refreshed_any = false;
+            for (_, acc) in &mut matched {
+                if acc.metadata.provider == ProviderKind::GitLab {
+                    if let Some(updated) = try_refresh_gitlab_pkce_account(state, acc).await {
+                        *acc = updated;
+                        refreshed_any = true;
+                    }
+                }
+            }
+
+            if refreshed_any {
+                let retry_env = build_http_auth_env(&matched)?;
+                match op(retry_env).await {
+                    Ok(val) => return Ok(val),
+                    Err(e) if !is_git_http_auth_error(&e) => return Err(ApiError::from(e)),
+                    Err(_) => {}
+                }
+            }
+
+            op(None).await.map_err(ApiError::from)
+        }
+        Err(err) => Err(ApiError::from(err)),
+    }
+}
+
+pub(crate) async fn run_git_remote_with_fast_auth<T, F, Fut>(
+    state: &AppState,
+    repo_path: &Path,
+    remote_name: Option<&str>,
+    fetch_all: bool,
+    account_id: Option<&str>,
+    op: F,
+) -> Result<T, ApiError>
+where
+    F: FnMut(Option<HashMap<String, String>>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, GitError>>,
+{
+    let urls = collect_target_remote_urls(repo_path, remote_name, fetch_all).await;
+    run_git_op_with_urls_fast_auth(state, account_id, &urls, op).await
 }
 
 pub async fn graph_handler(
@@ -415,6 +529,22 @@ pub async fn status_handler(Query(q): Query<RepoQuery>) -> Result<Json<StatusRes
 pub async fn refs_handler(Query(q): Query<RepoQuery>) -> Result<Json<RefsResponseDto>, ApiError> {
     let res = get_refs(PathBuf::from(&q.repo).as_path()).await?;
     Ok(Json(RefsResponseDto::from(res)))
+}
+
+pub async fn snapshot_handler(
+    Query(q): Query<SnapshotQuery>,
+) -> Result<Json<RepoSnapshotDto>, ApiError> {
+    let repo = PathBuf::from(&q.repo);
+    let res = get_repo_snapshot(
+        &repo,
+        q.limit.unwrap_or(300),
+        q.skip.unwrap_or(0),
+        q.search.as_deref(),
+        q.branch.as_deref(),
+        q.include_status.unwrap_or(true),
+    )
+    .await?;
+    Ok(Json(RepoSnapshotDto::from(res)))
 }
 
 pub async fn commit_detail_handler(
@@ -728,21 +858,24 @@ pub async fn branch_delete_handler(
     Json(req): Json<BranchDeleteRequest>,
 ) -> Result<Json<OkResponse>, ApiError> {
     let repo_path = PathBuf::from(&req.repo);
-    let askpass = if req.remote.is_some() {
-        resolve_remote_askpass(&state, &repo_path, req.remote.as_deref(), req.account_id.as_deref()).await?
+    if req.remote.is_some() {
+        run_git_remote_with_fast_auth(
+            &state,
+            &repo_path,
+            req.remote.as_deref(),
+            false,
+            req.account_id.as_deref(),
+            |env_map| {
+                let repo = &repo_path;
+                let name = &req.name;
+                let remote = req.remote.as_deref();
+                async move { delete_branch(repo, name, req.force, remote, env_map.as_ref()).await }
+            },
+        )
+        .await?;
     } else {
-        None
-    };
-    let env_map = askpass_to_hashmap(askpass.as_ref());
-
-    delete_branch(
-        &repo_path,
-        &req.name,
-        req.force,
-        req.remote.as_deref(),
-        env_map.as_ref(),
-    )
-    .await?;
+        delete_branch(&repo_path, &req.name, req.force, None, None).await?;
+    }
     state.record_audit(
         "git.branch_delete",
         "user",
@@ -888,16 +1021,17 @@ pub async fn remote_fetch_handler(
     Json(req): Json<RemoteFetchRequest>,
 ) -> Result<Json<OkResponse>, ApiError> {
     let repo_path = PathBuf::from(&req.repo);
-    let askpass =
-        resolve_remote_askpass(&state, &repo_path, req.remote.as_deref(), req.account_id.as_deref())
-            .await?;
-    let env_map = askpass_to_hashmap(askpass.as_ref());
-    fetch(
+    run_git_remote_with_fast_auth(
+        &state,
         &repo_path,
         req.remote.as_deref(),
-        req.prune,
         req.all,
-        env_map.as_ref(),
+        req.account_id.as_deref(),
+        |env_map| {
+            let repo = &repo_path;
+            let remote = req.remote.as_deref();
+            async move { fetch(repo, remote, req.prune, req.all, env_map.as_ref()).await }
+        },
     )
     .await?;
     Ok(Json(OkResponse { ok: true }))
@@ -908,21 +1042,23 @@ pub async fn remote_pull_handler(
     Json(req): Json<RemotePullRequest>,
 ) -> Result<Json<PullActionResponseDto>, ApiError> {
     let repo_path = PathBuf::from(&req.repo);
-    let askpass =
-        resolve_remote_askpass(&state, &repo_path, req.remote.as_deref(), req.account_id.as_deref())
-            .await?;
-    let env_map = askpass_to_hashmap(askpass.as_ref());
     let mode = req.mode.unwrap_or(if req.rebase {
         PullMode::Rebase
     } else {
         PullMode::FastForwardIfPossible
     });
-    let res = pull_with_mode(
+    let res = run_git_remote_with_fast_auth(
+        &state,
         &repo_path,
         req.remote.as_deref(),
-        req.branch.as_deref(),
-        mode,
-        env_map.as_ref(),
+        false,
+        req.account_id.as_deref(),
+        |env_map| {
+            let repo = &repo_path;
+            let remote = req.remote.as_deref();
+            let branch = req.branch.as_deref();
+            async move { pull_with_mode(repo, remote, branch, mode, env_map.as_ref()).await }
+        },
     )
     .await?;
     Ok(Json(PullActionResponseDto {
@@ -938,19 +1074,30 @@ pub async fn remote_pull_and_push_handler(
     Json(req): Json<RemotePullAndPushRequest>,
 ) -> Result<Json<PullAndPushResponseDto>, ApiError> {
     let repo_path = PathBuf::from(&req.repo);
-    let askpass =
-        resolve_remote_askpass(&state, &repo_path, req.remote.as_deref(), req.account_id.as_deref())
-            .await?;
-    let env_map = askpass_to_hashmap(askpass.as_ref());
     let mode = req.mode.unwrap_or(PullMode::FastForwardIfPossible);
-    let res = pull_then_push(
+    let res = run_git_remote_with_fast_auth(
+        &state,
         &repo_path,
         req.remote.as_deref(),
-        req.branch.as_deref(),
-        mode,
-        req.set_upstream,
-        req.tags,
-        env_map.as_ref(),
+        false,
+        req.account_id.as_deref(),
+        |env_map| {
+            let repo = &repo_path;
+            let remote = req.remote.as_deref();
+            let branch = req.branch.as_deref();
+            async move {
+                pull_then_push(
+                    repo,
+                    remote,
+                    branch,
+                    mode,
+                    req.set_upstream,
+                    req.tags,
+                    env_map.as_ref(),
+                )
+                .await
+            }
+        },
     )
     .await?;
     state.record_audit(
@@ -974,18 +1121,29 @@ pub async fn remote_push_handler(
     Json(req): Json<RemotePushRequest>,
 ) -> Result<Json<OkResponse>, ApiError> {
     let repo_path = PathBuf::from(&req.repo);
-    let askpass =
-        resolve_remote_askpass(&state, &repo_path, req.remote.as_deref(), req.account_id.as_deref())
-            .await?;
-    let env_map = askpass_to_hashmap(askpass.as_ref());
-    push(
+    run_git_remote_with_fast_auth(
+        &state,
         &repo_path,
         req.remote.as_deref(),
-        req.branch.as_deref(),
-        req.force_with_lease,
-        req.set_upstream,
-        req.tags,
-        env_map.as_ref(),
+        false,
+        req.account_id.as_deref(),
+        |env_map| {
+            let repo = &repo_path;
+            let remote = req.remote.as_deref();
+            let branch = req.branch.as_deref();
+            async move {
+                push(
+                    repo,
+                    remote,
+                    branch,
+                    req.force_with_lease,
+                    req.set_upstream,
+                    req.tags,
+                    env_map.as_ref(),
+                )
+                .await
+            }
+        },
     )
     .await?;
     state.record_audit(
@@ -1096,4 +1254,58 @@ pub async fn git_config_set_handler(
         ok: true,
         config: cfg,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_git_http_auth_error;
+    use gittd_core::GitError;
+
+    #[test]
+    fn is_git_http_auth_error_matches_auth_failures_only() {
+        for msg in [
+            "remote: HTTP Basic: Access denied. The provided password or token is incorrect",
+            "fatal: Authentication failed for 'https://gitlab.com/team/repo.git/'",
+            "error: RPC failed; HTTP 401; invalid_token",
+            "fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 401",
+            "status code 401",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        ] {
+            let err = GitError::CommandFailed {
+                command: "git fetch".to_string(),
+                code: Some(128),
+                stderr: msg.to_string(),
+            };
+            assert!(is_git_http_auth_error(&err), "expected auth error for: {msg}");
+        }
+
+        for non_auth in [
+            "error: failed to push some refs (non-fast-forward)",
+            "CONFLICT (content): Merge conflict in src/lib.rs",
+            "fatal: unable to access 'https://gitlab.com/': Could not resolve host",
+            "fatal: Operation timed out",
+        ] {
+            let err = GitError::CommandFailed {
+                command: "git push".to_string(),
+                code: Some(1),
+                stderr: non_auth.to_string(),
+            };
+            assert!(
+                !is_git_http_auth_error(&err),
+                "did not expect auth error for: {non_auth}"
+            );
+        }
+
+        let behind = GitError::PushRejectedBehind {
+            local_ref: "refs/heads/main".to_string(),
+            remote_ref: "refs/remotes/origin/main".to_string(),
+            remote: "origin".to_string(),
+            branch: "main".to_string(),
+            ahead: 1,
+            behind: 2,
+            can_fast_forward: true,
+            message: "rejected".to_string(),
+        };
+        assert!(!is_git_http_auth_error(&behind));
+    }
 }

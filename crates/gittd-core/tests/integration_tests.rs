@@ -3,13 +3,13 @@ use gittd_core::{
     commit_changes, compare_revisions, compute_layout, create_branch, create_tag, delete_branch,
     delete_tag, discard, ensure_within_repo, fetch, get_blame, get_commit_detail,
     get_commit_diffs, get_diff, get_file_conflicts, get_file_history, get_git_config, get_graph,
-    get_reflog, get_refs,
-    get_status, git_version, init_repo, merge, open_repo, parse_conflicts, parse_diff_output,
-    parse_porcelain_v2_z, pull, pull_then_push, pull_with_mode, push, rebase, redo,
-    remove_remote, rename_branch, reset, resolve_conflict, restore_file_from_commit, revert,
-    run_git_raw, set_git_config, stage, stash_apply, stash_drop, stash_save, undo, unstage,
-    validate_arg_safe, validate_ref_name, validate_remote_url, EdgeType, GitConfigScope,
-    GitError, GpgStatus, LayoutInput, PullMode, RepoState, ResetMode, UndoManager,
+    get_reflog, get_refs, get_repo_snapshot, get_status, git_version, init_repo, merge, open_repo,
+    parse_conflicts, parse_diff_output, parse_porcelain_v2_z, pull, pull_then_push, pull_with_mode,
+    push, read_remotes_fast, rebase, redo, remove_remote, rename_branch, reset, resolve_conflict,
+    restore_file_from_commit, revert, run_git_raw, set_git_config, stage, stash_apply,
+    stash_drop, stash_save, undo, unstage, validate_arg_safe, validate_ref_name,
+    validate_remote_url, EdgeType, GitConfigScope, GitError, GpgStatus, LayoutInput, PullMode,
+    RepoState, ResetMode, UndoManager,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -1151,4 +1151,136 @@ index e69de29..0000000
         parsed[3].summary_note.as_deref(),
         Some("Empty file deleted")
     );
+}
+
+#[tokio::test]
+async fn test_repo_snapshot_fast_readers_multi_remote_fetch_and_worktrees() {
+    let tmp = TempDir::new().unwrap();
+
+    // Create two bare remotes (`origin` and `upstream`)
+    let bare_origin = tmp.path().join("origin.git");
+    let bare_upstream = tmp.path().join("upstream.git");
+    std::fs::create_dir_all(&bare_origin).unwrap();
+    std::fs::create_dir_all(&bare_upstream).unwrap();
+    run_git_raw(Some(&bare_origin), &["init", "--bare", "-b", "main"], None, None)
+        .await
+        .unwrap();
+    run_git_raw(Some(&bare_upstream), &["init", "--bare", "-b", "main"], None, None)
+        .await
+        .unwrap();
+
+    // Main repo with initial commit + tag + dirty file
+    let repo = tmp.path().join("main-repo");
+    setup_repo_with_user(&repo).await;
+    add_remote(&repo, "origin", &bare_origin.to_string_lossy())
+        .await
+        .unwrap();
+    add_remote(&repo, "upstream", &bare_upstream.to_string_lossy())
+        .await
+        .unwrap();
+
+    std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    let c1 = commit_changes(&repo, "initial", None, false, Some(false), None)
+        .await
+        .unwrap();
+    create_tag(&repo, "v0.1.0", None, Some("first tag"))
+        .await
+        .unwrap();
+    push(&repo, Some("origin"), Some("main"), false, true, false, None)
+        .await
+        .unwrap();
+    push(&repo, Some("upstream"), Some("main"), false, false, false, None)
+        .await
+        .unwrap();
+
+    // Pack all refs so pure-Rust `packed-refs` resolution path is exercised too!
+    run_git_raw(Some(&repo), &["pack-refs", "--all"], None, None)
+        .await
+        .unwrap();
+    let opened = open_repo(&repo).await.unwrap();
+    assert_eq!(opened.head_branch.as_deref(), Some("main"));
+    assert_eq!(opened.head_sha.as_deref(), Some(c1.sha.as_str()));
+
+    // Verify fast remote config parser with multiple remotes
+    let remotes = read_remotes_fast(&repo).await.unwrap();
+    assert_eq!(remotes.len(), 2);
+    assert_eq!(remotes[0].name, "origin");
+    assert_eq!(remotes[1].name, "upstream");
+
+    // Push a new commit to upstream via a separate clone, then test multi-remote `fetch(all=true)`
+    let up_clone = tmp.path().join("up-clone");
+    clone_repo(&bare_upstream.to_string_lossy(), &up_clone, None, None)
+        .await
+        .unwrap();
+    run_git_raw(Some(&up_clone), &["config", "user.name", "Up"], None, None)
+        .await
+        .unwrap();
+    run_git_raw(Some(&up_clone), &["config", "user.email", "up@gittd.dev"], None, None)
+        .await
+        .unwrap();
+    std::fs::write(up_clone.join("up.txt"), "from upstream\n").unwrap();
+    stage(&up_clone, None, true, None).await.unwrap();
+    let up_sha = commit_changes(&up_clone, "upstream commit", None, false, Some(false), None)
+        .await
+        .unwrap()
+        .sha;
+    push(&up_clone, Some("origin"), Some("main"), false, false, false, None)
+        .await
+        .unwrap();
+
+    fetch(&repo, None, true, true, None).await.unwrap();
+
+    // Modify working tree and verify `get_repo_snapshot` with include_status = true & false
+    std::fs::write(repo.join("a.txt"), "hello modified\n").unwrap();
+
+    let snap_full = get_repo_snapshot(&repo, 100, 0, None, None, true)
+        .await
+        .unwrap();
+    assert!(snap_full.status.is_some());
+    let st = snap_full.status.unwrap();
+    assert_eq!(st.unstaged.len(), 1);
+    assert_eq!(st.unstaged[0].path, "a.txt");
+    assert_eq!(snap_full.refs.tags.len(), 1);
+    assert_eq!(snap_full.refs.tags[0].name, "v0.1.0");
+    assert_eq!(snap_full.refs.remotes.len(), 2);
+    assert!(snap_full.graph.nodes.iter().any(|n| n.sha == up_sha));
+
+    let snap_fast = get_repo_snapshot(&repo, 100, 0, None, None, false)
+        .await
+        .unwrap();
+    assert!(snap_fast.status.is_none());
+    assert_eq!(snap_fast.graph.nodes.len(), snap_full.graph.nodes.len());
+    assert_eq!(snap_fast.refs.local_branches.len(), 1);
+
+    // Test linked worktree pure-Rust `.git` file + `commondir` handling
+    let wt_dir = tmp.path().join("linked-wt");
+    run_git_raw(
+        Some(&repo),
+        &["worktree", "add", "-b", "wt-branch", &wt_dir.to_string_lossy()],
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let wt_info = open_repo(&wt_dir).await.unwrap();
+    assert_eq!(wt_info.head_branch.as_deref(), Some("wt-branch"));
+    assert_eq!(wt_info.head_sha.as_deref(), Some(c1.sha.as_str()));
+    let wt_snap = get_repo_snapshot(&wt_dir, 50, 0, None, None, true)
+        .await
+        .unwrap();
+    assert_eq!(wt_snap.refs.worktrees.len(), 2);
+
+    // Test `GITTD_SKIP_CREDENTIAL_HELPER=1` resets credential.helper
+    let mut env_map = HashMap::new();
+    env_map.insert("GITTD_SKIP_CREDENTIAL_HELPER".to_string(), "1".to_string());
+    let cred_out = run_git_raw(
+        Some(&repo),
+        &["config", "--get-all", "credential.helper"],
+        Some(&env_map),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cred_out.stdout_lossy().lines().last().unwrap_or(""), "");
 }

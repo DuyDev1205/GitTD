@@ -749,7 +749,10 @@ fn gitlab_client_for(acc: &StoredAccount) -> Result<GitLabClient, ApiError> {
     }
 }
 
-async fn try_refresh_gitlab_account(state: &AppState, acc: &StoredAccount) -> Option<StoredAccount> {
+pub(crate) async fn try_refresh_gitlab_pkce_account(
+    state: &AppState,
+    acc: &StoredAccount,
+) -> Option<StoredAccount> {
     if acc.metadata.provider != ProviderKind::GitLab {
         return None;
     }
@@ -822,7 +825,7 @@ where
     match op(client).await {
         Ok(val) => Ok(val),
         Err(ProviderError::Unauthorized(msg)) => {
-            if let Some(refreshed) = try_refresh_gitlab_account(state, acc).await {
+            if let Some(refreshed) = try_refresh_gitlab_pkce_account(state, acc).await {
                 let retry_client = gitlab_client_for(&refreshed)?;
                 op(retry_client).await.map_err(ApiError::from)
             } else {

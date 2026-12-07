@@ -2,7 +2,8 @@ use chrono::{DateTime, Utc};
 use gittd_core::{
     BlameResponse, BranchInfo, CommitDetail, CommitFileChange, CommitNode, ConflictFile,
     FileHistoryResponse, GraphEdge, GraphRef, GraphResponse, RefType, ReflogEntry, RefsResponse,
-    RemoteBranchInfo, RemoteInfo, RepoState, StashInfo, SubmoduleInfo, TagInfo, WorktreeInfo,
+    RemoteBranchInfo, RemoteInfo, RepoSnapshotResponse, RepoState, StashInfo, StatusResponse,
+    SubmoduleInfo, TagInfo, WorktreeInfo,
 };
 use gittd_providers::{DetectedProvider, DeviceCodePollResult, ProviderAccount, ProviderKind};
 use serde::Serialize;
@@ -419,6 +420,24 @@ impl From<&StoredAccount> for ProviderAccountDto {
             auth_method: m.auth_method.clone(),
             scopes: m.scopes.clone(),
             created_at: a.created_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct RepoSnapshotDto {
+    pub graph: GraphResponseDto,
+    pub refs: RefsResponseDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusResponse>,
+}
+
+impl From<RepoSnapshotResponse> for RepoSnapshotDto {
+    fn from(s: RepoSnapshotResponse) -> Self {
+        Self {
+            graph: GraphResponseDto::from(s.graph),
+            refs: RefsResponseDto::from(s.refs),
+            status: s.status,
         }
     }
 }
