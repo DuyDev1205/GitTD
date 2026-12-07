@@ -941,7 +941,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.17'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.18'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -1707,7 +1707,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.17');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.18');
 
   const commandList: CommandItem[] = useMemo(
     () => [

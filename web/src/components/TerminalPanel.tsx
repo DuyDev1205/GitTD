@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -131,10 +132,12 @@ export function TerminalPanel({
     return Number.isFinite(raw) && raw >= 160 && raw <= 560 ? raw : 260;
   });
   const [showShellMenu, setShowShellMenu] = useState(false);
+  const [shellMenuPos, setShellMenuPos] = useState<{ bottom: number; right: number } | null>(null);
   const heightRef = useRef(height);
   heightRef.current = height;
   const resizingRef = useRef<{ startY: number; startH: number } | null>(null);
-  const shellMenuRef = useRef<HTMLDivElement | null>(null);
+  const shellBtnRef = useRef<HTMLButtonElement | null>(null);
+  const shellPortalRef = useRef<HTMLDivElement | null>(null);
 
   const repoTabs = useMemo(
     () => tabs.filter((t) => t.repoPath === repoPath),
@@ -161,8 +164,8 @@ export function TerminalPanel({
         { shell: 'bash', label: 'bash' },
       ]
     : [
-        { shell: 'powershell', label: 'PowerShell' },
         { shell: 'git-bash', label: 'Git Bash' },
+        { shell: 'powershell', label: 'PowerShell' },
         { shell: 'cmd', label: 'CMD' },
       ];
 
@@ -190,12 +193,29 @@ export function TerminalPanel({
   useEffect(() => {
     if (!showShellMenu) return;
     const onDocDown = (e: MouseEvent) => {
-      if (shellMenuRef.current && !shellMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inBtn = shellBtnRef.current?.contains(target) ?? false;
+      const inMenu = shellPortalRef.current?.contains(target) ?? false;
+      if (!inBtn && !inMenu) {
         setShowShellMenu(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowShellMenu(false);
+      }
+    };
+    const onResize = () => {
+      setShowShellMenu(false);
+    };
     window.addEventListener('mousedown', onDocDown);
-    return () => window.removeEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+    };
   }, [showShellMenu]);
 
   if (tabs.length === 0 && !isOpen) {
@@ -271,35 +291,61 @@ export function TerminalPanel({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <div ref={shellMenuRef} className="relative">
+          <div className="relative">
             <button
+              ref={shellBtnRef}
               type="button"
               data-testid="terminal-shell-picker-btn"
-              onClick={() => setShowShellMenu((v) => !v)}
+              onClick={() => {
+                if (!showShellMenu && shellBtnRef.current) {
+                  const rect = shellBtnRef.current.getBoundingClientRect();
+                  setShellMenuPos({
+                    bottom: window.innerHeight - rect.top + 6,
+                    right: window.innerWidth - rect.right,
+                  });
+                  setShowShellMenu(true);
+                } else {
+                  setShowShellMenu(false);
+                }
+              }}
               title="New terminal with specific shell"
               className="h-7 px-2 rounded-md bg-card border border-subtle hover:border-strong text-[0.74rem] text-secondary hover:text-primary flex items-center gap-1 cursor-pointer"
             >
               <span>Shell</span>
               <ChevronDown className="w-3 h-3" />
             </button>
-            {showShellMenu && (
-              <div className="absolute right-0 bottom-full mb-1 z-50 w-40 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs">
-                {shellChoices.map((choice) => (
-                  <button
-                    key={choice.shell}
-                    type="button"
-                    onClick={() => {
-                      setShowShellMenu(false);
-                      void onCreateTab(choice.shell);
-                    }}
-                    className="w-full px-3 py-1.5 text-left hover:bg-hover text-primary flex items-center gap-2 cursor-pointer"
-                  >
-                    <TerminalIcon className="w-3 h-3 text-emerald-400" />
-                    <span>{choice.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+            {showShellMenu &&
+              shellMenuPos &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={shellPortalRef}
+                  data-testid="terminal-shell-menu"
+                  style={{
+                    position: 'fixed',
+                    bottom: shellMenuPos.bottom,
+                    right: shellMenuPos.right,
+                    zIndex: 9999,
+                  }}
+                  className="w-40 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs"
+                >
+                  {shellChoices.map((choice) => (
+                    <button
+                      key={choice.shell}
+                      type="button"
+                      onClick={() => {
+                        setShowShellMenu(false);
+                        void onCreateTab(choice.shell);
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-hover text-primary flex items-center gap-2 cursor-pointer"
+                    >
+                      <TerminalIcon className="w-3 h-3 text-emerald-400" />
+                      <span>{choice.label}</span>
+                    </button>
+                  ))}
+                </div>,
+                document.body,
+              )}
           </div>
 
           <button

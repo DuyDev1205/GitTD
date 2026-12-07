@@ -248,9 +248,34 @@ mod imp {
         None
     }
 
-    fn resolve_windows_command_line(shell: &str) -> Result<(String, String, String), String> {
+    pub(super) fn resolve_windows_command_line(
+        shell: &str,
+    ) -> Result<(String, String, String), String> {
         match shell {
-            "auto" | "terminal" | "powershell" | "pwsh" => {
+            "auto" | "terminal" => {
+                if let Some(bash) = find_git_unix_shell("bash.exe") {
+                    Ok((
+                        format!("\"{}\" --login -i", bash.display()),
+                        "git-bash".to_string(),
+                        "git-bash".to_string(),
+                    ))
+                } else if path_in_env("pwsh.exe").is_some() {
+                    Ok((
+                        "pwsh.exe -NoLogo".to_string(),
+                        "pwsh".to_string(),
+                        "pwsh".to_string(),
+                    ))
+                } else if path_in_env("powershell.exe").is_some() {
+                    Ok((
+                        "powershell.exe -NoLogo".to_string(),
+                        "powershell".to_string(),
+                        "powershell.exe".to_string(),
+                    ))
+                } else {
+                    Ok(("cmd.exe".to_string(), "cmd".to_string(), "cmd.exe".to_string()))
+                }
+            }
+            "powershell" | "pwsh" => {
                 if path_in_env("pwsh.exe").is_some() {
                     Ok((
                         "pwsh.exe -NoLogo".to_string(),
@@ -988,3 +1013,31 @@ mod imp {
 }
 
 pub use imp::PtySession;
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::imp::resolve_windows_command_line;
+
+    #[test]
+    fn windows_auto_prefers_git_bash_when_installed() {
+        let (cmd_ps, label_ps, _) = resolve_windows_command_line("powershell").unwrap();
+        assert!(label_ps == "powershell" || label_ps == "pwsh");
+        assert!(cmd_ps.contains("-NoLogo"));
+
+        let (cmd_cmd, label_cmd, _) = resolve_windows_command_line("cmd").unwrap();
+        assert_eq!(label_cmd, "cmd");
+        assert_eq!(cmd_cmd, "cmd.exe");
+
+        let (cmd_auto, label_auto, title_auto) = resolve_windows_command_line("auto").unwrap();
+        if resolve_windows_command_line("git-bash").is_ok() {
+            assert_eq!(label_auto, "git-bash");
+            assert_eq!(title_auto, "git-bash");
+            assert!(cmd_auto.contains("bash.exe") && cmd_auto.contains("--login -i"));
+        } else {
+            assert!(matches!(
+                label_auto.as_str(),
+                "pwsh" | "powershell" | "cmd"
+            ));
+        }
+    }
+}

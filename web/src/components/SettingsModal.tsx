@@ -507,10 +507,10 @@ export function SettingsModal({
                           ['iterm', 'iTerm2'],
                         ] as Array<[TerminalShell, string]>)
                       : ([
-                          ['auto', 'Auto'],
+                          ['auto', 'Auto (Git Bash)'],
                           ['wt', 'Windows Terminal'],
-                          ['powershell', 'PowerShell'],
                           ['git-bash', 'Git Bash'],
+                          ['powershell', 'PowerShell'],
                           ['cmd', 'Command Prompt'],
                         ] as Array<[TerminalShell, string]>)
                     ).map(([id, label]) => {

@@ -178,8 +178,8 @@ export const TopBar = memo(function TopBar({
         { shell: 'bash', label: 'New bash Tab' },
       ]
     : [
-        { shell: 'powershell', label: 'New PowerShell Tab' },
         { shell: 'git-bash', label: 'New Git Bash Tab' },
+        { shell: 'powershell', label: 'New PowerShell Tab' },
         { shell: 'cmd', label: 'New Command Prompt Tab' },
       ];
   const [aliasEditor, setAliasEditor] = useState<{
