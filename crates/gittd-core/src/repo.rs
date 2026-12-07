@@ -960,7 +960,7 @@ async fn fetch_graph_log(
 
     let mut args: Vec<&str> = vec![
         "log",
-        "--topo-order",
+        "--date-order",
         "-n",
         &limit_str,
         "--skip",

@@ -1284,3 +1284,138 @@ async fn test_repo_snapshot_fast_readers_multi_remote_fetch_and_worktrees() {
     .unwrap();
     assert_eq!(cred_out.stdout_lossy().lines().last().unwrap_or(""), "");
 }
+
+#[test]
+fn test_layout_lane0_anchor_and_no_zombie_lanes() {
+    // Tip1 (lane 0) -> M1 -> Root
+    // Tip2 (lane 1) -> [B2, Root] (lane 2 temporarily reserved for Root)
+    // M1 (lane 0) -> Root (my_lane 0 < existing_lane 2 -> Root anchors to lane 0, lane 2 cleared!)
+    // B2 (lane 1) -> Root (branches 1 -> 0)
+    // Root (lane 0) -> []
+    // Unrelated (lane 0) -> [] (proves no zombie lanes left behind!)
+    let commits = vec![
+        LayoutInput {
+            sha: "Tip1".into(),
+            parents: vec!["M1".into()],
+        },
+        LayoutInput {
+            sha: "Tip2".into(),
+            parents: vec!["B2".into(), "Root".into()],
+        },
+        LayoutInput {
+            sha: "M1".into(),
+            parents: vec!["Root".into()],
+        },
+        LayoutInput {
+            sha: "B2".into(),
+            parents: vec!["Root".into()],
+        },
+        LayoutInput {
+            sha: "Root".into(),
+            parents: vec![],
+        },
+        LayoutInput {
+            sha: "Unrelated".into(),
+            parents: vec![],
+        },
+    ];
+
+    let layout = compute_layout(&commits);
+    assert_eq!(layout.nodes.len(), 6);
+    // M1 anchors Root straight onto Lane 0
+    assert_eq!(layout.nodes[2].lane, 0);
+    assert_eq!(layout.nodes[2].edges[0].edge_type, EdgeType::Straight);
+    assert_eq!(layout.nodes[2].edges[0].to_lane, 0);
+    // Root lands on Lane 0
+    assert_eq!(layout.nodes[4].lane, 0);
+    // Unrelated reuses Lane 0 (no leaked zombie lanes)
+    assert_eq!(layout.nodes[5].lane, 0);
+    // Every edge's to_lane matches target node's lane
+    let mut lane_map = HashMap::new();
+    for (c, n) in commits.iter().zip(layout.nodes.iter()) {
+        lane_map.insert(c.sha.as_str(), n.lane);
+    }
+    for node in &layout.nodes {
+        for edge in &node.edges {
+            assert_eq!(edge.to_lane, lane_map[edge.to_sha.as_str()]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_graph_and_snapshot_use_date_order() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("date-order-repo");
+    setup_repo_with_user(&repo).await;
+
+    let mut env = HashMap::new();
+
+    // R at Jan 1
+    std::fs::write(repo.join("f.txt"), "r\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    env.insert("GIT_AUTHOR_DATE".into(), "2025-01-01T10:00:00Z".into());
+    env.insert("GIT_COMMITTER_DATE".into(), "2025-01-01T10:00:00Z".into());
+    run_git_raw(Some(&repo), &["commit", "-m", "R"], Some(&env), None)
+        .await
+        .unwrap();
+
+    // merged_branch: B1 at Jan 2
+    create_branch(&repo, "merged_branch", None, true, None)
+        .await
+        .unwrap();
+    std::fs::write(repo.join("b1.txt"), "b1\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    env.insert("GIT_AUTHOR_DATE".into(), "2025-01-02T10:00:00Z".into());
+    env.insert("GIT_COMMITTER_DATE".into(), "2025-01-02T10:00:00Z".into());
+    run_git_raw(Some(&repo), &["commit", "-m", "B1"], Some(&env), None)
+        .await
+        .unwrap();
+
+    // Back to main: M1 at Jan 3
+    checkout_branch(&repo, "main", None, None).await.unwrap();
+    std::fs::write(repo.join("m1.txt"), "m1\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    env.insert("GIT_AUTHOR_DATE".into(), "2025-01-03T10:00:00Z".into());
+    env.insert("GIT_COMMITTER_DATE".into(), "2025-01-03T10:00:00Z".into());
+    run_git_raw(Some(&repo), &["commit", "-m", "M1"], Some(&env), None)
+        .await
+        .unwrap();
+
+    // Merge merged_branch into main at Jan 4
+    env.insert("GIT_AUTHOR_DATE".into(), "2025-01-04T10:00:00Z".into());
+    env.insert("GIT_COMMITTER_DATE".into(), "2025-01-04T10:00:00Z".into());
+    run_git_raw(
+        Some(&repo),
+        &["merge", "--no-ff", "--no-edit", "merged_branch"],
+        Some(&env),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Branch other from initial R (main~2): O1 at Jan 5 (newer than Merge on main!)
+    create_branch(&repo, "other", Some("main~2"), true, None)
+        .await
+        .unwrap();
+    std::fs::write(repo.join("o1.txt"), "o1\n").unwrap();
+    stage(&repo, None, true, None).await.unwrap();
+    env.insert("GIT_AUTHOR_DATE".into(), "2025-01-05T10:00:00Z".into());
+    env.insert("GIT_COMMITTER_DATE".into(), "2025-01-05T10:00:00Z".into());
+    run_git_raw(Some(&repo), &["commit", "-m", "O1"], Some(&env), None)
+        .await
+        .unwrap();
+
+    let graph = get_graph(&repo, 50, 0, None, None).await.unwrap();
+    let summaries: Vec<&str> = graph.nodes.iter().map(|n| n.summary.as_str()).collect();
+    assert_eq!(summaries[0], "O1");
+    assert!(summaries[1].starts_with("Merge branch 'merged_branch'"));
+    assert_eq!(summaries[2], "M1");
+    assert_eq!(summaries[3], "B1");
+    assert_eq!(summaries[4], "R");
+
+    let snap = get_repo_snapshot(&repo, 50, 0, None, None, false)
+        .await
+        .unwrap();
+    let snap_summaries: Vec<&str> = snap.graph.nodes.iter().map(|n| n.summary.as_str()).collect();
+    assert_eq!(snap_summaries, summaries);
+}

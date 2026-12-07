@@ -56,7 +56,7 @@ pub fn compute_layout(commits: &[LayoutInput]) -> GraphLayoutResult {
     let mut active_lanes: Vec<Option<LaneSlot>> = Vec::new();
     let mut next_color: usize = 0;
     let mut max_lanes: usize = 1;
-    let mut nodes = Vec::with_capacity(commits.len());
+    let mut nodes: Vec<NodeLayout> = Vec::with_capacity(commits.len());
 
     let alloc_color = |counter: &mut usize| -> usize {
         let c = *counter % PALETTE_SIZE;
@@ -65,16 +65,27 @@ pub fn compute_layout(commits: &[LayoutInput]) -> GraphLayoutResult {
     };
 
     for commit in commits {
-        // 1. Find the lane expecting this commit, or open a new branch-tip lane.
-        let (my_lane, my_color) = if let Some(idx) = active_lanes
+        // 1. Find ALL lanes expecting this commit; choose leftmost and clear all matching slots
+        // so duplicate expected lanes never leak as zombie lanes.
+        let matching_lanes: Vec<usize> = active_lanes
             .iter()
-            .position(|slot| slot.as_ref().is_some_and(|s| s.expected_sha == commit.sha))
-        {
-            let color = active_lanes[idx]
+            .enumerate()
+            .filter_map(|(idx, slot)| {
+                slot.as_ref()
+                    .is_some_and(|s| s.expected_sha == commit.sha)
+                    .then_some(idx)
+            })
+            .collect();
+
+        let (my_lane, my_color) = if let Some(&first_idx) = matching_lanes.first() {
+            let color = active_lanes[first_idx]
                 .as_ref()
                 .map(|s| s.color_index)
                 .unwrap_or_else(|| alloc_color(&mut next_color));
-            (idx, color)
+            for idx in matching_lanes {
+                active_lanes[idx] = None;
+            }
+            (first_idx, color)
         } else {
             let color = alloc_color(&mut next_color);
             let idx = allocate_free_lane(&mut active_lanes);
@@ -83,24 +94,43 @@ pub fn compute_layout(commits: &[LayoutInput]) -> GraphLayoutResult {
 
         max_lanes = max_lanes.max(my_lane + 1);
 
-        // Clear current slot; parents will re-populate or close it.
-        active_lanes[my_lane] = None;
-
         let mut edges = Vec::with_capacity(commit.parents.len());
 
         for (p_idx, parent_sha) in commit.parents.iter().enumerate() {
             if p_idx == 0 {
-                // First parent continues straight if no other lane already expects it;
-                // otherwise this branch converges into the existing lane.
+                // First parent continues straight if no other lane expects it, or if our rail
+                // is further left (`my_lane < existing_lane`) so Lane 0 stays anchored straight.
                 if let Some(existing_lane) = find_expected_lane(&active_lanes, parent_sha) {
-                    edges.push(GraphEdge {
-                        from_lane: my_lane,
-                        to_lane: existing_lane,
-                        to_sha: parent_sha.clone(),
-                        color_index: my_color,
-                        edge_type: EdgeType::Branch,
-                    });
-                    max_lanes = max_lanes.max(existing_lane + 1);
+                    if my_lane < existing_lane {
+                        active_lanes[my_lane] = Some(LaneSlot {
+                            expected_sha: parent_sha.clone(),
+                            color_index: my_color,
+                        });
+                        active_lanes[existing_lane] = None;
+                        for prev in &mut nodes {
+                            for e in &mut prev.edges {
+                                if e.to_sha == *parent_sha && e.to_lane == existing_lane {
+                                    e.to_lane = my_lane;
+                                }
+                            }
+                        }
+                        edges.push(GraphEdge {
+                            from_lane: my_lane,
+                            to_lane: my_lane,
+                            to_sha: parent_sha.clone(),
+                            color_index: my_color,
+                            edge_type: EdgeType::Straight,
+                        });
+                    } else {
+                        edges.push(GraphEdge {
+                            from_lane: my_lane,
+                            to_lane: existing_lane,
+                            to_sha: parent_sha.clone(),
+                            color_index: my_color,
+                            edge_type: EdgeType::Branch,
+                        });
+                        max_lanes = max_lanes.max(existing_lane + 1);
+                    }
                 } else {
                     active_lanes[my_lane] = Some(LaneSlot {
                         expected_sha: parent_sha.clone(),

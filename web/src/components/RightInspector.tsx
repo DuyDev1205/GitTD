@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -71,15 +71,15 @@ interface RightInspectorProps {
 
 const CONVENTIONAL_CHIPS = ['feat', 'fix', 'sec', 'refactor', 'docs', 'chore'];
 
-interface FileTreeNode {
+interface FileTreeNode<T extends { path: string } = CommitFileChange> {
   name: string;
   fullPath: string;
-  file?: CommitFileChange;
-  children: FileTreeNode[];
+  file?: T;
+  children: Array<FileTreeNode<T>>;
 }
 
-function buildFileTree(files: CommitFileChange[]): FileTreeNode[] {
-  const root: FileTreeNode[] = [];
+function buildFileTree<T extends { path: string }>(files: T[]): Array<FileTreeNode<T>> {
+  const root: Array<FileTreeNode<T>> = [];
   for (const file of files) {
     const parts = file.path.replace(/\\/g, '/').split('/').filter(Boolean);
     let current = root;
@@ -96,7 +96,7 @@ function buildFileTree(files: CommitFileChange[]): FileTreeNode[] {
       current = node.children;
     });
   }
-  const sortTree = (nodes: FileTreeNode[]) => {
+  const sortTree = (nodes: Array<FileTreeNode<T>>) => {
     nodes.sort((a, b) => {
       const aDir = a.children.length > 0 && !a.file;
       const bDir = b.children.length > 0 && !b.file;
@@ -159,6 +159,36 @@ export const RightInspector = memo(function RightInspector({
     localStorage.getItem('gittd_inspector_file_view') === 'tree' ? 'tree' : 'path',
   );
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+  const [unstagedOpen, setUnstagedOpen] = useState(true);
+  const [stagedOpen, setStagedOpen] = useState(true);
+  const [commitBoxHeight, setCommitBoxHeight] = useState<number>(() => {
+    const raw = Number(localStorage.getItem('gittd_commit_box_height'));
+    return Number.isFinite(raw) && raw >= 240 && raw <= 520 ? raw : 300;
+  });
+  const commitBoxHeightRef = useRef(commitBoxHeight);
+  commitBoxHeightRef.current = commitBoxHeight;
+  const resizingComposerRef = useRef<{ startY: number; startH: number } | null>(null);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!resizingComposerRef.current) return;
+      const delta = resizingComposerRef.current.startY - e.clientY;
+      const next = Math.max(240, Math.min(520, resizingComposerRef.current.startH + delta));
+      commitBoxHeightRef.current = next;
+      setCommitBoxHeight(next);
+    };
+    const onUp = () => {
+      if (!resizingComposerRef.current) return;
+      resizingComposerRef.current = null;
+      localStorage.setItem('gittd_commit_box_height', String(commitBoxHeightRef.current));
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
 
   const changeFileViewMode = (next: 'path' | 'tree') => {
     setFileViewMode(next);
@@ -166,14 +196,20 @@ export const RightInspector = memo(function RightInspector({
     api.saveUiPrefs({ inspectorFileView: next }).catch(() => {});
   };
 
-  const unstagedAll = [...(status?.unstaged ?? []), ...(status?.untracked ?? [])];
-  const stagedList = status?.staged ?? [];
+  const unstagedAll = useMemo(
+    () => [...(status?.unstaged ?? []), ...(status?.untracked ?? [])],
+    [status?.unstaged, status?.untracked],
+  );
+  const stagedList = useMemo(() => status?.staged ?? [], [status?.staged]);
   const conflictedList = status?.conflicted ?? [];
+  const totalWipChanges = unstagedAll.length + stagedList.length + conflictedList.length;
 
   const fileTree = useMemo(
     () => buildFileTree(commitDetail?.files ?? []),
     [commitDetail?.files],
   );
+  const unstagedTree = useMemo(() => buildFileTree(unstagedAll), [unstagedAll]);
+  const stagedTree = useMemo(() => buildFileTree(stagedList), [stagedList]);
 
   const handleCommitClick = async (allowSecrets = false) => {
     if (!summary.trim()) return;
@@ -279,14 +315,18 @@ export const RightInspector = memo(function RightInspector({
         </div>
 
         <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
-          {/* Commit Message & Metadata */}
-          <div className="space-y-2.5 pb-3 border-b border-subtle">
-            <div className="text-[0.86rem] font-medium text-primary leading-snug">{commit.summary}</div>
-            {commit.body && (
-              <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed">
-                {commit.body}
-              </p>
-            )}
+          {/* Framed Commit Message & Metadata */}
+          <div className="space-y-3 pb-3 border-b border-subtle">
+            <div className="min-h-[88px] max-h-[220px] overflow-y-auto p-3.5 rounded-lg bg-canvas border border-subtle space-y-2">
+              <div className="text-[0.95rem] font-semibold text-primary leading-snug">
+                {commit.summary}
+              </div>
+              {commit.body && (
+                <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed">
+                  {commit.body}
+                </p>
+              )}
+            </div>
 
             <div className="flex items-center gap-2.5 pt-1">
               <AuthorAvatar
@@ -479,22 +519,53 @@ export const RightInspector = memo(function RightInspector({
     >
       {/* Header */}
       <div className="h-10 px-3.5 border-b border-subtle flex items-center justify-between shrink-0">
-        <span className="text-xs font-medium text-secondary">
+        <span className="text-xs font-medium text-secondary truncate">
           Working Tree · <span className="font-mono text-primary">{status?.branch || 'HEAD'}</span>
         </span>
         {status?.repo_state && status.repo_state !== 'clean' && (
           <button
             type="button"
             onClick={() => onAbortOperation(status.repo_state)}
-            className="text-[0.74rem] px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 font-medium cursor-pointer"
+            className="text-[0.74rem] px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 font-medium cursor-pointer shrink-0"
           >
             Abort {status.repo_state}
           </button>
         )}
       </div>
 
+      {/* WIP Summary & Path | Tree Sub-toolbar */}
+      <div className="px-3.5 py-1.5 border-b border-subtle bg-canvas/50 flex items-center justify-between gap-2 shrink-0">
+        <span className="text-[0.74rem] font-mono text-secondary">
+          {totalWipChanges} {totalWipChanges === 1 ? 'file change' : 'file changes'}
+        </span>
+        <div className="flex rounded-md bg-input border border-subtle p-0.5 text-[0.72rem]">
+          <button
+            type="button"
+            data-testid="wip-view-path"
+            onClick={() => changeFileViewMode('path')}
+            className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
+              fileViewMode === 'path' ? 'bg-card text-primary font-medium' : 'text-muted hover:text-primary'
+            }`}
+          >
+            <List className="w-3 h-3" />
+            Path
+          </button>
+          <button
+            type="button"
+            data-testid="wip-view-tree"
+            onClick={() => changeFileViewMode('tree')}
+            className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
+              fileViewMode === 'tree' ? 'bg-card text-primary font-medium' : 'text-muted hover:text-primary'
+            }`}
+          >
+            <FolderTree className="w-3 h-3" />
+            Tree
+          </button>
+        </div>
+      </div>
+
       {/* Scrollable Linear-style Hairline File Lists */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+      <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-0">
         {/* Conflicted Files */}
         {conflictedList.length > 0 && (
           <div className="border-l-2 border-l-amber-400 pl-2.5 space-y-1.5">
@@ -525,71 +596,166 @@ export const RightInspector = memo(function RightInspector({
           </div>
         )}
 
-        {/* Unstaged Files */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[0.74rem] font-medium text-secondary">
-              Unstaged ({unstagedAll.length})
+        {/* Unstaged Files (Collapsible Toggle Header) */}
+        <div className="rounded-lg border border-subtle bg-canvas/40 overflow-hidden">
+          <div
+            role="button"
+            tabIndex={0}
+            data-testid="toggle-unstaged-section"
+            aria-expanded={unstagedOpen}
+            onClick={() => setUnstagedOpen((v) => !v)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setUnstagedOpen((v) => !v);
+              }
+            }}
+            className="w-full px-2.5 py-2 bg-card/70 hover:bg-hover flex items-center justify-between gap-2 cursor-pointer transition select-none"
+          >
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-primary min-w-0">
+              {unstagedOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-muted shrink-0" />
+              )}
+              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+              <span className="truncate">Unstaged Files</span>
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[0.7rem] font-mono text-amber-300">
+                {unstagedAll.length}
+              </span>
             </span>
             {unstagedAll.length > 0 && (
               <button
                 type="button"
-                onClick={onStageAll}
-                className="text-[0.74rem] text-emerald-400 hover:underline font-medium cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onStageAll();
+                }}
+                className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500/25 text-[0.72rem] text-emerald-300 font-semibold shrink-0 cursor-pointer"
               >
-                Stage all
+                Stage All
               </button>
             )}
           </div>
-          {unstagedAll.length === 0 ? (
-            <div className="px-2 py-3 text-xs text-muted">No unstaged changes</div>
-          ) : (
-            <div className="divide-y divide-subtle border-t border-subtle">
-              {unstagedAll.map((f) => (
-                <WipFileRow
-                  key={f.path}
-                  file={f}
-                  staged={false}
-                  active={isFileDiffActive(activeDiffTarget, f.path, false)}
-                  onOpenDiff={() => onOpenDiff({ path: f.path, staged: false })}
-                  onToggleStage={() => onStageFiles([f.path])}
-                  onDiscard={() => onDiscardFiles([f.path])}
-                />
-              ))}
+          {unstagedOpen && (
+            <div className="border-t border-subtle">
+              {unstagedAll.length === 0 ? (
+                <div className="px-3 py-2.5 text-xs text-muted">No unstaged changes</div>
+              ) : fileViewMode === 'path' ? (
+                <div className="divide-y divide-subtle">
+                  {unstagedAll.map((f) => (
+                    <WipFileRow
+                      key={f.path}
+                      file={f}
+                      staged={false}
+                      active={isFileDiffActive(activeDiffTarget, f.path, false)}
+                      onOpenDiff={() => onOpenDiff({ path: f.path, staged: false })}
+                      onToggleStage={() => onStageFiles([f.path])}
+                      onDiscard={() => onDiscardFiles([f.path])}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="py-1 px-1">
+                  {unstagedTree.map((node) => (
+                    <WipFileTreeNode
+                      key={node.fullPath}
+                      node={node}
+                      depth={0}
+                      staged={false}
+                      activeDiffTarget={activeDiffTarget}
+                      collapsedDirs={collapsedDirs}
+                      onToggleDir={(dir) =>
+                        setCollapsedDirs((prev) => ({ ...prev, [dir]: !prev[dir] }))
+                      }
+                      onOpenDiff={onOpenDiff}
+                      onToggleStage={(path) => onStageFiles([path])}
+                      onDiscard={(path) => onDiscardFiles([path])}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Staged Files */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[0.74rem] font-medium text-secondary">
-              Staged ({stagedList.length})
+        {/* Staged Files (Collapsible Toggle Header) */}
+        <div className="rounded-lg border border-subtle bg-canvas/40 overflow-hidden">
+          <div
+            role="button"
+            tabIndex={0}
+            data-testid="toggle-staged-section"
+            aria-expanded={stagedOpen}
+            onClick={() => setStagedOpen((v) => !v)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setStagedOpen((v) => !v);
+              }
+            }}
+            className="w-full px-2.5 py-2 bg-card/70 hover:bg-hover flex items-center justify-between gap-2 cursor-pointer transition select-none"
+          >
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-primary min-w-0">
+              {stagedOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-muted shrink-0" />
+              )}
+              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+              <span className="truncate">Staged Files</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[0.7rem] font-mono text-emerald-300">
+                {stagedList.length}
+              </span>
             </span>
             {stagedList.length > 0 && (
               <button
                 type="button"
-                onClick={onUnstageAll}
-                className="text-[0.74rem] text-muted hover:text-primary font-medium cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUnstageAll();
+                }}
+                className="px-2 py-0.5 rounded-md bg-panel border border-subtle hover:border-strong text-[0.72rem] text-secondary hover:text-primary font-semibold shrink-0 cursor-pointer"
               >
-                Unstage all
+                Unstage All
               </button>
             )}
           </div>
-          {stagedList.length === 0 ? (
-            <div className="px-2 py-3 text-xs text-muted">Stage files below to commit</div>
-          ) : (
-            <div className="divide-y divide-subtle border-t border-subtle">
-              {stagedList.map((f) => (
-                <WipFileRow
-                  key={f.path}
-                  file={f}
-                  staged={true}
-                  active={isFileDiffActive(activeDiffTarget, f.path, true)}
-                  onOpenDiff={() => onOpenDiff({ path: f.path, staged: true })}
-                  onToggleStage={() => onUnstageFiles([f.path])}
-                />
-              ))}
+          {stagedOpen && (
+            <div className="border-t border-subtle">
+              {stagedList.length === 0 ? (
+                <div className="px-3 py-2.5 text-xs text-muted">Stage files below to commit</div>
+              ) : fileViewMode === 'path' ? (
+                <div className="divide-y divide-subtle">
+                  {stagedList.map((f) => (
+                    <WipFileRow
+                      key={f.path}
+                      file={f}
+                      staged={true}
+                      active={isFileDiffActive(activeDiffTarget, f.path, true)}
+                      onOpenDiff={() => onOpenDiff({ path: f.path, staged: true })}
+                      onToggleStage={() => onUnstageFiles([f.path])}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="py-1 px-1">
+                  {stagedTree.map((node) => (
+                    <WipFileTreeNode
+                      key={node.fullPath}
+                      node={node}
+                      depth={0}
+                      staged={true}
+                      activeDiffTarget={activeDiffTarget}
+                      collapsedDirs={collapsedDirs}
+                      onToggleDir={(dir) =>
+                        setCollapsedDirs((prev) => ({ ...prev, [dir]: !prev[dir] }))
+                      }
+                      onOpenDiff={onOpenDiff}
+                      onToggleStage={(path) => onUnstageFiles([path])}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -628,116 +794,169 @@ export const RightInspector = memo(function RightInspector({
         )}
       </div>
 
-      {/* Commit Composer */}
-      <div className="p-3 border-t border-subtle space-y-2 shrink-0 bg-panel">
-        <div className="flex items-center gap-1 flex-wrap">
-          {CONVENTIONAL_CHIPS.map((prefix) => (
-            <button
-              key={prefix}
-              type="button"
-              onClick={() => {
-                if (!summary.startsWith(`${prefix}:`) && !summary.startsWith(`${prefix}(`)) {
-                  setSummary(`${prefix}: ${summary}`);
-                }
-              }}
-              className="text-[0.7rem] font-mono px-1.5 py-0.5 rounded-md bg-card hover:bg-hover text-secondary hover:text-primary transition cursor-pointer"
-            >
-              {prefix}
-            </button>
-          ))}
+      {/* Vertically Resizable Spacious Commit Composer */}
+      <div
+        data-testid="commit-composer"
+        style={{ height: commitBoxHeight }}
+        className="border-t border-subtle bg-panel flex flex-col shrink-0"
+      >
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          title="Drag to resize Commit Message box"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            resizingComposerRef.current = { startY: e.clientY, startH: commitBoxHeightRef.current };
+          }}
+          className="h-1.5 w-full cursor-row-resize hover:bg-cyan-500/45 transition flex items-center justify-center shrink-0"
+        >
+          <span className="w-8 h-0.5 rounded-full bg-strong/60" />
         </div>
 
-        <div className="relative">
-          <input
-            type="text"
-            value={summary}
-            onChange={(e) => setSummary(e.target.value)}
-            placeholder="Commit summary..."
-            className="w-full px-2.5 py-1.5 pr-12 rounded-md bg-input border border-subtle focus:border-strong focus:outline-none text-xs text-primary placeholder:text-muted"
-          />
-          <span
-            className={`absolute right-2 top-1/2 -translate-y-1/2 text-[0.7rem] font-mono ${
-              summary.length > 72 ? 'text-rose-400' : summary.length > 50 ? 'text-amber-400' : 'text-muted'
-            }`}
-          >
-            {summary.length}/72
-          </span>
-        </div>
-
-        <textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          rows={2}
-          placeholder="Description (optional)"
-          className="w-full px-2.5 py-1.5 rounded-md bg-input border border-subtle focus:border-strong focus:outline-none text-xs text-primary placeholder:text-muted resize-none"
-        />
-
-        <div className="flex items-center justify-between text-[0.74rem] text-secondary">
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={amend}
-              onChange={(e) => setAmend(e.target.checked)}
-              className="accent-amber-500 rounded"
-            />
-            <span>Amend</span>
-          </label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={sign}
-              onChange={(e) => setSign(e.target.checked)}
-              className="accent-emerald-500 rounded"
-            />
-            <Sparkles className="w-3 h-3 text-emerald-400" />
-            <span>GPG Sign</span>
-          </label>
-        </div>
-
-        {confirmOverride ? (
-          <div className="border-l-2 border-l-rose-400 bg-card rounded-r-md p-2 space-y-1.5">
-            <div className="text-[0.74rem] text-rose-300 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>Override Secret Guard warning?</span>
-            </div>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleCommitClick(true)}
-                className="flex-1 py-1 rounded bg-rose-500 hover:bg-rose-400 text-white text-[0.74rem] font-semibold cursor-pointer"
-              >
-                Commit Anyway
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmOverride(false)}
-                className="px-2.5 py-1 rounded bg-panel border border-subtle text-[0.74rem] text-secondary cursor-pointer"
-              >
-                Cancel
-              </button>
+        <div className="flex-1 min-h-0 px-3.5 pb-3.5 pt-1.5 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-primary">Commit Message</span>
+            <div className="flex items-center gap-1 flex-wrap">
+              {CONVENTIONAL_CHIPS.map((prefix) => (
+                <button
+                  key={prefix}
+                  type="button"
+                  onClick={() => {
+                    if (!summary.startsWith(`${prefix}:`) && !summary.startsWith(`${prefix}(`)) {
+                      setSummary(`${prefix}: ${summary}`);
+                    }
+                  }}
+                  className="text-xs font-mono px-2 py-0.5 rounded-md bg-card border border-subtle hover:border-strong hover:bg-hover text-secondary hover:text-primary transition cursor-pointer"
+                >
+                  {prefix}
+                </button>
+              ))}
             </div>
           </div>
-        ) : (
-          <button
-            type="button"
-            disabled={committing || !summary.trim() || (!amend && stagedList.length === 0) || conflictedList.length > 0}
-            onClick={() => {
-              if (secretFindings.length > 0) {
-                setConfirmOverride(true);
-              } else {
-                handleCommitClick(false);
+
+          <div className="relative shrink-0">
+            <input
+              type="text"
+              data-testid="commit-summary-input"
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !committing && summary.trim() && (amend || stagedList.length > 0) && conflictedList.length === 0) {
+                  e.preventDefault();
+                  if (secretFindings.length > 0) setConfirmOverride(true);
+                  else void handleCommitClick(false);
+                }
+              }}
+              placeholder="Summary (required)"
+              className="w-full h-10 px-3 py-2 pr-14 rounded-lg bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-sm text-primary placeholder:text-muted"
+            />
+            <span
+              className={`absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-panel border border-subtle text-xs font-mono ${
+                summary.length > 72 ? 'text-rose-400' : summary.length > 50 ? 'text-amber-400' : 'text-muted'
+              }`}
+            >
+              {summary.length}/72
+            </span>
+          </div>
+
+          <textarea
+            data-testid="commit-description-input"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !committing && summary.trim() && (amend || stagedList.length > 0) && conflictedList.length === 0) {
+                e.preventDefault();
+                if (secretFindings.length > 0) setConfirmOverride(true);
+                else void handleCommitClick(false);
               }
             }}
-            className="w-full py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:hover:bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
-          >
-            <Check className="w-3.5 h-3.5" />
-            {committing
-              ? 'Committing...'
-              : amend
-                ? 'Amend Commit'
-                : `Commit (${stagedList.length})`}
-          </button>
-        )}
+            placeholder="Description (optional — Ctrl+Enter to commit)"
+            className="w-full flex-1 min-h-[104px] px-3 py-2.5 rounded-lg bg-input border border-subtle focus:border-cyan-500/60 focus:outline-none text-sm leading-relaxed text-primary placeholder:text-muted resize-none"
+          />
+
+          <div className="flex items-center justify-between text-xs text-secondary shrink-0">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={amend}
+                onChange={(e) => setAmend(e.target.checked)}
+                className="accent-amber-500 rounded w-3.5 h-3.5"
+              />
+              <span>Amend previous commit</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sign}
+                onChange={(e) => setSign(e.target.checked)}
+                className="accent-emerald-500 rounded w-3.5 h-3.5"
+              />
+              <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+              <span>GPG Sign</span>
+            </label>
+          </div>
+
+          {confirmOverride ? (
+            <div className="border-l-2 border-l-rose-400 bg-card rounded-r-md p-2.5 space-y-2 shrink-0">
+              <div className="text-xs text-rose-300 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>Override Secret Guard warning?</span>
+              </div>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleCommitClick(true)}
+                  className="flex-1 h-8 rounded bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Commit Anyway
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmOverride(false)}
+                  className="px-3 h-8 rounded bg-panel border border-subtle text-xs text-secondary cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : !amend && stagedList.length === 0 && unstagedAll.length > 0 ? (
+            <button
+              type="button"
+              data-testid="commit-stage-all-cta"
+              onClick={onStageAll}
+              className="w-full h-10 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/50 text-emerald-200 font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              Stage All Changes to Commit ({unstagedAll.length})
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="commit-submit-btn"
+              disabled={
+                committing ||
+                !summary.trim() ||
+                (!amend && stagedList.length === 0) ||
+                conflictedList.length > 0
+              }
+              onClick={() => {
+                if (secretFindings.length > 0) {
+                  setConfirmOverride(true);
+                } else {
+                  handleCommitClick(false);
+                }
+              }}
+              className="w-full h-10 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:hover:bg-emerald-500 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer shrink-0"
+            >
+              <Check className="w-4 h-4" />
+              {committing
+                ? 'Committing...'
+                : amend
+                  ? 'Amend previous commit'
+                  : `Commit changes to ${status?.branch || 'HEAD'} (${stagedList.length})`}
+            </button>
+          )}
+        </div>
       </div>
     </aside>
   );
@@ -851,6 +1070,118 @@ function CommitFileTreeNode({
   );
 }
 
+function WipFileTreeNode({
+  node,
+  depth,
+  staged,
+  activeDiffTarget,
+  collapsedDirs,
+  onToggleDir,
+  onOpenDiff,
+  onToggleStage,
+  onDiscard,
+}: {
+  node: FileTreeNode<StatusFileEntry>;
+  depth: number;
+  staged: boolean;
+  activeDiffTarget?: { path: string; staged: boolean; commit?: string } | null;
+  collapsedDirs: Record<string, boolean>;
+  onToggleDir: (dir: string) => void;
+  onOpenDiff: (opts: { path: string; staged: boolean; commit?: string }) => void;
+  onToggleStage: (path: string) => void;
+  onDiscard?: (path: string) => void;
+}) {
+  const isDir = node.children.length > 0 && !node.file;
+  const isCollapsed = collapsedDirs[node.fullPath] ?? false;
+
+  if (isDir) {
+    return (
+      <div>
+        <div
+          onClick={() => onToggleDir(node.fullPath)}
+          style={{ paddingLeft: `${depth * 12 + 6}px` }}
+          className="py-1 pr-2 flex items-center gap-1.5 text-xs text-secondary hover:bg-hover cursor-pointer rounded"
+        >
+          {isCollapsed ? (
+            <ChevronRight className="w-3 h-3 text-muted shrink-0" />
+          ) : (
+            <ChevronDown className="w-3 h-3 text-muted shrink-0" />
+          )}
+          {isCollapsed ? (
+            <Folder className="w-3.5 h-3.5 text-muted shrink-0" />
+          ) : (
+            <FolderOpen className="w-3.5 h-3.5 text-muted shrink-0" />
+          )}
+          <span className="truncate font-mono text-[0.74rem]">{node.name}</span>
+        </div>
+        {!isCollapsed &&
+          node.children.map((child) => (
+            <WipFileTreeNode
+              key={child.fullPath}
+              node={child}
+              depth={depth + 1}
+              staged={staged}
+              activeDiffTarget={activeDiffTarget}
+              collapsedDirs={collapsedDirs}
+              onToggleDir={onToggleDir}
+              onOpenDiff={onOpenDiff}
+              onToggleStage={onToggleStage}
+              onDiscard={onDiscard}
+            />
+          ))}
+      </div>
+    );
+  }
+
+  const f = node.file!;
+  const active = isFileDiffActive(activeDiffTarget, f.path, staged);
+
+  return (
+    <div
+      style={{ paddingLeft: `${depth * 12 + 8}px` }}
+      onClick={() => onOpenDiff({ path: f.path, staged })}
+      data-testid={`wip-file-${staged ? 'staged' : 'unstaged'}`}
+      data-active-diff={active ? 'true' : undefined}
+      className={`group py-1.5 pr-2 flex items-center justify-between gap-2 cursor-pointer rounded border-l-2 ${
+        active
+          ? 'bg-cyan-500/15 border-l-cyan-400 text-primary'
+          : 'border-l-transparent hover:bg-hover'
+      }`}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <FileStatusIcon status={f.status} />
+        <span className="text-xs text-primary truncate font-mono">{node.name}</span>
+      </div>
+      <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+        {!staged && onDiscard && (
+          <button
+            type="button"
+            onClick={() => onDiscard(f.path)}
+            title="Discard changes"
+            className="opacity-0 group-hover:opacity-100 p-1 rounded text-muted hover:text-rose-400 cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="wip-toggle-stage-btn"
+          onClick={() => onToggleStage(f.path)}
+          title={staged ? 'Unstage file' : 'Stage file'}
+          className={`px-1.5 py-0.5 rounded-md border text-[0.72rem] font-medium flex items-center gap-1 cursor-pointer transition ${
+            staged
+              ? 'bg-panel border-subtle text-secondary hover:text-rose-300 hover:border-rose-500/40'
+              : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
+          }`}
+        >
+          {staged ? <Minus className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+          <span>{staged ? 'Unstage' : 'Stage'}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function WipFileRow({
   file,
   staged,
@@ -871,7 +1202,7 @@ function WipFileRow({
       onClick={onOpenDiff}
       data-testid={`wip-file-${staged ? 'staged' : 'unstaged'}`}
       data-active-diff={active ? 'true' : undefined}
-      className={`group py-1.5 px-1.5 flex items-center justify-between gap-2 cursor-pointer transition rounded border-l-2 ${
+      className={`group py-1.5 px-2 flex items-center justify-between gap-2 cursor-pointer transition rounded border-l-2 ${
         active
           ? 'bg-cyan-500/15 border-l-cyan-400 text-primary'
           : 'border-l-transparent hover:bg-hover'
@@ -900,15 +1231,17 @@ function WipFileRow({
         )}
         <button
           type="button"
+          data-testid="wip-toggle-stage-btn"
           onClick={onToggleStage}
           title={staged ? 'Unstage file' : 'Stage file'}
-          className={`p-1 rounded-md text-xs cursor-pointer transition ${
+          className={`px-1.5 py-0.5 rounded-md border text-[0.72rem] font-medium flex items-center gap-1 cursor-pointer transition ${
             staged
-              ? 'text-secondary hover:text-rose-300 hover:bg-card'
-              : 'text-emerald-300 hover:bg-emerald-500/15'
+              ? 'bg-panel border-subtle text-secondary hover:text-rose-300 hover:border-rose-500/40'
+              : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
           }`}
         >
           {staged ? <Minus className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+          <span>{staged ? 'Unstage' : 'Stage'}</span>
         </button>
       </div>
     </div>
