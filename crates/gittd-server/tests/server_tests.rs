@@ -1422,3 +1422,86 @@ async fn snapshot_endpoint_returns_graph_refs_and_optional_status() {
         .is_empty());
     assert!(snap_no_status.get("status").is_none());
 }
+
+#[tokio::test]
+async fn open_terminal_requires_auth_and_validates_dir_and_shell() {
+    let (app, token, tmp) = setup_test_app().await;
+    let file_path = tmp.path().join("plain-file.txt");
+    std::fs::write(&file_path, "not a directory").unwrap();
+    let missing_path = tmp.path().join("does-not-exist");
+
+    // 1. Requires bearer token
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/system/open-terminal")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "path": tmp.path().to_string_lossy() }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Rejects non-existent path (400)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/system/open-terminal")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "path": missing_path.to_string_lossy(), "shell": "auto" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Rejects file path (non-directory) (400)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/system/open-terminal")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "path": file_path.to_string_lossy(), "shell": "auto" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Rejects unknown shell string (400)
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/system/open-terminal")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "path": tmp.path().to_string_lossy(), "shell": "bash;rm -rf /" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}

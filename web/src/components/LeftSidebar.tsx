@@ -195,11 +195,11 @@ export const LeftSidebar = memo(function LeftSidebar({
 
         {branchFilter && (
           <div className="flex items-center justify-between px-1">
-            <span className="text-[11px] text-cyan-300 font-mono truncate">{branchFilter}</span>
+            <span className="text-[0.74rem] text-cyan-300 font-mono truncate">{branchFilter}</span>
             <button
               type="button"
               onClick={() => onSelectBranchFilter(null)}
-              className="text-[11px] text-muted hover:text-primary cursor-pointer"
+              className="text-[0.74rem] text-muted hover:text-primary cursor-pointer"
             >
               Clear
             </button>
@@ -239,7 +239,7 @@ export const LeftSidebar = memo(function LeftSidebar({
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         {isHead && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
-                        <span className="truncate font-mono text-[11.5px]">{br.name}</span>
+                        <span className="truncate font-mono text-[0.76rem]">{br.name}</span>
                       </div>
                       <button
                         type="button"
@@ -305,7 +305,7 @@ export const LeftSidebar = memo(function LeftSidebar({
             <div className="mt-0.5 space-y-1.5 pl-1">
               {groupedRemotes.map(([remoteName, group]) => (
                 <div key={remoteName} className="space-y-0.5">
-                  <div className="flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium text-muted">
+                  <div className="flex items-center gap-1.5 px-2 py-0.5 text-[0.74rem] font-medium text-muted">
                     <ProviderGlyph kind={group.remote?.provider ?? 'generic'} className="w-3 h-3" />
                     <span>{remoteName}</span>
                   </div>
@@ -321,7 +321,7 @@ export const LeftSidebar = memo(function LeftSidebar({
                           : 'text-secondary hover:bg-hover hover:text-primary'
                       }`}
                     >
-                      <span className="truncate font-mono text-[11.5px]">
+                      <span className="truncate font-mono text-[0.76rem]">
                         {br.name.replace(`${remoteName}/`, '')}
                       </span>
                     </div>
@@ -360,7 +360,7 @@ export const LeftSidebar = memo(function LeftSidebar({
                 <button
                   type="button"
                   onClick={onOpenIntegrations}
-                  className="w-full text-left px-2.5 py-1.5 rounded-md text-[11px] text-muted hover:text-secondary hover:bg-hover cursor-pointer"
+                  className="w-full text-left px-2.5 py-1.5 rounded-md text-[0.74rem] text-muted hover:text-secondary hover:bg-hover cursor-pointer"
                 >
                   Connect GitHub or GitLab...
                 </button>
@@ -372,7 +372,7 @@ export const LeftSidebar = memo(function LeftSidebar({
                     className="px-2.5 py-1.5 rounded-md hover:bg-hover cursor-pointer transition"
                   >
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-[11px] font-mono text-violet-300">#{pr.number}</span>
+                      <span className="text-[0.74rem] font-mono text-violet-300">#{pr.number}</span>
                       <CiDot status={pr.ci_status} />
                     </div>
                     <div className="text-xs text-primary truncate mt-0.5">{pr.title}</div>
@@ -399,7 +399,7 @@ export const LeftSidebar = memo(function LeftSidebar({
                   key={t.name}
                   className="group flex items-center justify-between px-2.5 py-1 rounded-md text-xs text-secondary hover:bg-hover hover:text-primary"
                 >
-                  <span className="truncate font-mono text-[11.5px]">{t.name}</span>
+                  <span className="truncate font-mono text-[0.76rem]">{t.name}</span>
                   <button
                     type="button"
                     onClick={() => onDeleteTag(t.name)}
@@ -428,8 +428,8 @@ export const LeftSidebar = memo(function LeftSidebar({
               {filteredStashes.map((st) => (
                 <div key={st.ref_name} className="group px-2.5 py-1.5 rounded-md hover:bg-hover transition">
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-[11px] font-mono text-amber-300">{st.ref_name}</span>
-                    <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1.5 text-[10px]">
+                    <span className="text-[0.74rem] font-mono text-amber-300">{st.ref_name}</span>
+                    <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1.5 text-[0.7rem]">
                       <button
                         type="button"
                         onClick={() => onApplyStash(st.index, false)}
@@ -454,7 +454,7 @@ export const LeftSidebar = memo(function LeftSidebar({
                       </button>
                     </div>
                   </div>
-                  <div className="text-[11px] text-secondary truncate">{st.message}</div>
+                  <div className="text-[0.74rem] text-secondary truncate">{st.message}</div>
                 </div>
               ))}
             </div>
@@ -473,9 +473,9 @@ export const LeftSidebar = memo(function LeftSidebar({
             {openSections.worktrees && (
               <div className="mt-0.5 space-y-1 pl-2">
                 {refs!.worktrees.map((wt) => (
-                  <div key={wt.path} className="px-2 py-1 rounded-md hover:bg-hover text-[11px]">
+                  <div key={wt.path} className="px-2 py-1 rounded-md hover:bg-hover text-[0.74rem]">
                     <div className="font-medium text-primary truncate">{wt.branch || 'detached'}</div>
-                    <div className="text-[10px] text-muted truncate font-mono">{wt.path}</div>
+                    <div className="text-[0.7rem] text-muted truncate font-mono">{wt.path}</div>
                   </div>
                 ))}
               </div>
@@ -495,9 +495,9 @@ export const LeftSidebar = memo(function LeftSidebar({
             {openSections.submodules && (
               <div className="mt-0.5 space-y-1 pl-2">
                 {refs!.submodules.map((sm) => (
-                  <div key={sm.path} className="px-2 py-1 rounded-md hover:bg-hover text-[11px]">
+                  <div key={sm.path} className="px-2 py-1 rounded-md hover:bg-hover text-[0.74rem]">
                     <div className="font-medium text-primary truncate">{sm.name}</div>
-                    <div className="text-[10px] text-muted font-mono truncate">{sm.sha.slice(0, 7)}</div>
+                    <div className="text-[0.7rem] text-muted font-mono truncate">{sm.sha.slice(0, 7)}</div>
                   </div>
                 ))}
               </div>
@@ -553,11 +553,11 @@ function SectionHeader({
           <ChevronRight className="w-3 h-3 text-muted shrink-0" />
         )}
         {icon}
-        <span className="text-[11px] font-medium text-secondary truncate">{title}</span>
+        <span className="text-[0.74rem] font-medium text-secondary truncate">{title}</span>
       </div>
       <div className="flex items-center gap-1 shrink-0">
         {action}
-        <span className="text-[10px] font-mono text-muted">{count}</span>
+        <span className="text-[0.7rem] font-mono text-muted">{count}</span>
       </div>
     </div>
   );
@@ -651,14 +651,14 @@ function BranchTreeRow({
     >
       <div className="flex items-center gap-1.5 min-w-0">
         {isHead && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
-        <span className="truncate font-mono text-[11.5px]">{node.name}</span>
+        <span className="truncate font-mono text-[0.76rem]">{node.name}</span>
       </div>
       <div className="flex items-center gap-1 shrink-0">
         {(branch.ahead ?? 0) > 0 && (
-          <span className="text-[10px] font-mono text-emerald-400">↑{branch.ahead}</span>
+          <span className="text-[0.7rem] font-mono text-emerald-400">↑{branch.ahead}</span>
         )}
         {(branch.behind ?? 0) > 0 && (
-          <span className="text-[10px] font-mono text-cyan-400">↓{branch.behind}</span>
+          <span className="text-[0.7rem] font-mono text-cyan-400">↓{branch.behind}</span>
         )}
         <div
           className="hidden group-hover:flex items-center gap-1 ml-1"
@@ -688,7 +688,7 @@ function BranchTreeRow({
                 type="button"
                 onClick={() => onMerge(branch.name)}
                 title={`Merge ${branch.name}`}
-                className="text-[10px] text-violet-300 hover:underline cursor-pointer"
+                className="text-[0.7rem] text-violet-300 hover:underline cursor-pointer"
               >
                 Merge
               </button>

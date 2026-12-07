@@ -42,6 +42,7 @@ interface RightInspectorProps {
   mode: 'wip' | 'commit';
   selectedSha?: string | null;
   selectedCommitNode?: CommitNode | null;
+  activeDiffTarget?: { path: string; staged: boolean; commit?: string } | null;
   status: StatusResponse | null;
   commitDetail: CommitDetailResponse | null;
   secretFindings: SecretFinding[];
@@ -108,11 +109,26 @@ function buildFileTree(files: CommitFileChange[]): FileTreeNode[] {
   return root;
 }
 
+function isFileDiffActive(
+  target: { path: string; staged: boolean; commit?: string } | null | undefined,
+  path: string,
+  staged: boolean,
+  commit?: string,
+): boolean {
+  if (!target) return false;
+  return (
+    target.path === path &&
+    target.staged === staged &&
+    (target.commit ?? undefined) === (commit ?? undefined)
+  );
+}
+
 export const RightInspector = memo(function RightInspector({
   width,
   mode,
   selectedSha,
   selectedCommitNode,
+  activeDiffTarget,
   status,
   commitDetail,
   secretFindings,
@@ -206,7 +222,7 @@ export const RightInspector = memo(function RightInspector({
           <button
             type="button"
             onClick={onSwitchToWip}
-            className="text-[11px] px-2 py-0.5 rounded-md bg-card border border-subtle hover:border-strong text-secondary hover:text-primary cursor-pointer"
+            className="text-[0.75rem] px-2 py-0.5 rounded-md bg-card border border-subtle hover:border-strong text-secondary hover:text-primary cursor-pointer"
           >
             View WIP
           </button>
@@ -256,7 +272,7 @@ export const RightInspector = memo(function RightInspector({
           <button
             type="button"
             onClick={onSwitchToWip}
-            className="text-[11px] px-2 py-0.5 rounded-md bg-card border border-subtle hover:border-strong text-secondary hover:text-primary cursor-pointer"
+            className="text-[0.75rem] px-2 py-0.5 rounded-md bg-card border border-subtle hover:border-strong text-secondary hover:text-primary cursor-pointer"
           >
             View WIP
           </button>
@@ -265,7 +281,7 @@ export const RightInspector = memo(function RightInspector({
         <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
           {/* Commit Message & Metadata */}
           <div className="space-y-2.5 pb-3 border-b border-subtle">
-            <div className="text-[13px] font-medium text-primary leading-snug">{commit.summary}</div>
+            <div className="text-[0.86rem] font-medium text-primary leading-snug">{commit.summary}</div>
             {commit.body && (
               <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed">
                 {commit.body}
@@ -282,14 +298,14 @@ export const RightInspector = memo(function RightInspector({
               />
               <div className="min-w-0">
                 <div className="text-xs font-medium text-primary truncate">{commit.author_name}</div>
-                <div className="text-[11px] text-muted truncate">
+                <div className="text-[0.74rem] text-muted truncate">
                   {formatFullDate(commit.author_date)}
                 </div>
               </div>
             </div>
 
             {commit.parents.length > 0 && (
-              <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-mono pt-1">
+              <div className="flex items-center gap-1.5 flex-wrap text-[0.74rem] font-mono pt-1">
                 <span className="text-muted">parent</span>
                 {commit.parents.map((pSha) => (
                   <button
@@ -322,10 +338,10 @@ export const RightInspector = memo(function RightInspector({
                   ? `Verified GPG${commit.gpg_signer ? ` · ${commit.gpg_signer}` : ''}`
                   : 'Unsigned commit'}
               </span>
-              <span className="text-[10px] text-muted">{showRawGpg ? 'Hide' : 'Details'}</span>
+              <span className="text-[0.7rem] text-muted">{showRawGpg ? 'Hide' : 'Details'}</span>
             </div>
             {showRawGpg && raw_gpg_output && (
-              <pre className="mt-2 text-[10.5px] font-mono text-secondary whitespace-pre-wrap bg-input p-2 rounded border border-subtle">
+              <pre className="mt-2 text-[0.72rem] font-mono text-secondary whitespace-pre-wrap bg-input p-2 rounded border border-subtle">
                 {raw_gpg_output}
               </pre>
             )}
@@ -334,7 +350,7 @@ export const RightInspector = memo(function RightInspector({
           {/* File Summary & Path | Tree Toggle */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[11px] font-mono">
+              <div className="flex items-center gap-2 text-[0.74rem] font-mono">
                 {filesLoading ? (
                   <span className="text-muted">Loading changed files...</span>
                 ) : (
@@ -347,7 +363,7 @@ export const RightInspector = memo(function RightInspector({
                 )}
               </div>
 
-              <div className="flex rounded-md bg-input border border-subtle p-0.5 text-[11px]">
+              <div className="flex rounded-md bg-input border border-subtle p-0.5 text-[0.74rem]">
                 <button
                   type="button"
                   data-testid="inspector-view-path"
@@ -380,48 +396,55 @@ export const RightInspector = memo(function RightInspector({
                   <div className="h-4 w-3/5 rounded bg-card animate-pulse" />
                 </div>
               ) : fileViewMode === 'path' ? (
-                files.map((f) => (
-                  <div
-                    key={f.path}
-                    onClick={() => onOpenDiff({ path: f.path, staged: false, commit: commit.sha })}
-                    className="group py-2 px-1 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer transition rounded"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <FileStatusIcon status={f.status} />
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-primary truncate">{basename(f.path)}</div>
-                        {dirname(f.path) && (
-                          <div className="text-[10px] text-muted truncate font-mono">{dirname(f.path)}</div>
-                        )}
+                files.map((f) => {
+                  const active = isFileDiffActive(activeDiffTarget, f.path, false, commit.sha);
+                  return (
+                    <div
+                      key={f.path}
+                      onClick={() => onOpenDiff({ path: f.path, staged: false, commit: commit.sha })}
+                      className={`group py-2 px-1.5 flex items-center justify-between gap-2 cursor-pointer transition rounded border-l-2 ${
+                        active
+                          ? 'bg-cyan-500/15 border-l-cyan-400 text-primary'
+                          : 'border-l-transparent hover:bg-hover'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FileStatusIcon status={f.status} />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-primary truncate">{basename(f.path)}</div>
+                          {dirname(f.path) && (
+                            <div className="text-[0.7rem] text-muted truncate font-mono">{dirname(f.path)}</div>
+                          )}
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <div
-                        className="hidden group-hover:flex items-center gap-0.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onOpenFileHistory(f.path)}
-                          title="File history"
-                          className="p-1 rounded hover:bg-card text-muted hover:text-cyan-300 cursor-pointer"
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div
+                          className="hidden group-hover:flex items-center gap-0.5"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <History className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRestoreFile(commit.sha, f.path)}
-                          title="Restore this file version to working tree"
-                          className="p-1 rounded hover:bg-card text-muted hover:text-emerald-300 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenFileHistory(f.path)}
+                            title="File history"
+                            className="p-1 rounded hover:bg-card text-muted hover:text-cyan-300 cursor-pointer"
+                          >
+                            <History className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRestoreFile(commit.sha, f.path)}
+                            title="Restore this file version to working tree"
+                            className="p-1 rounded hover:bg-card text-muted hover:text-emerald-300 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <DiffStatBar additions={f.additions} deletions={f.deletions} />
                       </div>
-                      <DiffStatBar additions={f.additions} deletions={f.deletions} />
                     </div>
-                  </div>
-                ))
+                  );
+                })
               ) : (
                 <div className="py-1">
                   {fileTree.map((node) => (
@@ -430,6 +453,7 @@ export const RightInspector = memo(function RightInspector({
                       node={node}
                       depth={0}
                       commitSha={commit.sha}
+                      activeDiffTarget={activeDiffTarget}
                       collapsedDirs={collapsedDirs}
                       onToggleDir={(dir) =>
                         setCollapsedDirs((prev) => ({ ...prev, [dir]: !prev[dir] }))
@@ -462,7 +486,7 @@ export const RightInspector = memo(function RightInspector({
           <button
             type="button"
             onClick={() => onAbortOperation(status.repo_state)}
-            className="text-[11px] px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 font-medium cursor-pointer"
+            className="text-[0.74rem] px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 font-medium cursor-pointer"
           >
             Abort {status.repo_state}
           </button>
@@ -474,7 +498,7 @@ export const RightInspector = memo(function RightInspector({
         {/* Conflicted Files */}
         {conflictedList.length > 0 && (
           <div className="border-l-2 border-l-amber-400 pl-2.5 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-300">
+            <div className="flex items-center gap-1.5 text-[0.74rem] font-medium text-amber-300">
               <FileWarning className="w-3.5 h-3.5" />
               <span>Merge Conflicts ({conflictedList.length})</span>
             </div>
@@ -485,13 +509,13 @@ export const RightInspector = memo(function RightInspector({
                     <FileStatusIcon status="U" />
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-primary truncate">{basename(f.path)}</div>
-                      <div className="text-[10px] text-muted truncate font-mono">{f.path}</div>
+                      <div className="text-[0.7rem] text-muted truncate font-mono">{f.path}</div>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => onOpenConflict(f.path)}
-                    className="px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[11px] font-medium shrink-0 cursor-pointer"
+                    className="px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[0.74rem] font-medium shrink-0 cursor-pointer"
                   >
                     Resolve
                   </button>
@@ -504,14 +528,14 @@ export const RightInspector = memo(function RightInspector({
         {/* Unstaged Files */}
         <div className="space-y-1">
           <div className="flex items-center justify-between px-1">
-            <span className="text-[11px] font-medium text-secondary">
+            <span className="text-[0.74rem] font-medium text-secondary">
               Unstaged ({unstagedAll.length})
             </span>
             {unstagedAll.length > 0 && (
               <button
                 type="button"
                 onClick={onStageAll}
-                className="text-[11px] text-emerald-400 hover:underline font-medium cursor-pointer"
+                className="text-[0.74rem] text-emerald-400 hover:underline font-medium cursor-pointer"
               >
                 Stage all
               </button>
@@ -526,6 +550,7 @@ export const RightInspector = memo(function RightInspector({
                   key={f.path}
                   file={f}
                   staged={false}
+                  active={isFileDiffActive(activeDiffTarget, f.path, false)}
                   onOpenDiff={() => onOpenDiff({ path: f.path, staged: false })}
                   onToggleStage={() => onStageFiles([f.path])}
                   onDiscard={() => onDiscardFiles([f.path])}
@@ -538,14 +563,14 @@ export const RightInspector = memo(function RightInspector({
         {/* Staged Files */}
         <div className="space-y-1">
           <div className="flex items-center justify-between px-1">
-            <span className="text-[11px] font-medium text-secondary">
+            <span className="text-[0.74rem] font-medium text-secondary">
               Staged ({stagedList.length})
             </span>
             {stagedList.length > 0 && (
               <button
                 type="button"
                 onClick={onUnstageAll}
-                className="text-[11px] text-muted hover:text-primary font-medium cursor-pointer"
+                className="text-[0.74rem] text-muted hover:text-primary font-medium cursor-pointer"
               >
                 Unstage all
               </button>
@@ -560,6 +585,7 @@ export const RightInspector = memo(function RightInspector({
                   key={f.path}
                   file={f}
                   staged={true}
+                  active={isFileDiffActive(activeDiffTarget, f.path, true)}
                   onOpenDiff={() => onOpenDiff({ path: f.path, staged: true })}
                   onToggleStage={() => onUnstageFiles([f.path])}
                 />
@@ -576,20 +602,20 @@ export const RightInspector = memo(function RightInspector({
                 <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
                 Secret Guard ({secretFindings.length})
               </span>
-              <span className="text-[10px] font-mono text-rose-300">Blocked</span>
+              <span className="text-[0.7rem] font-mono text-rose-300">Blocked</span>
             </div>
-            <p className="text-[11px] text-secondary">
+            <p className="text-[0.74rem] text-secondary">
               Redacted token detected in staged changes:
             </p>
             <div className="space-y-1 max-h-28 overflow-y-auto">
               {secretFindings.map((finding, idx) => (
                 <div
                   key={`${finding.rule_id}-${idx}`}
-                  className="px-2 py-1 rounded bg-input text-[11px] font-mono"
+                  className="px-2 py-1 rounded bg-input text-[0.74rem] font-mono"
                 >
                   <div className="flex items-center justify-between text-rose-300">
                     <span>{finding.rule_id}</span>
-                    <span className="text-[10px] text-muted">
+                    <span className="text-[0.7rem] text-muted">
                       {finding.path ? `${basename(finding.path)}:` : 'line '}
                       {finding.line}
                     </span>
@@ -614,7 +640,7 @@ export const RightInspector = memo(function RightInspector({
                   setSummary(`${prefix}: ${summary}`);
                 }
               }}
-              className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-card hover:bg-hover text-secondary hover:text-primary transition cursor-pointer"
+              className="text-[0.7rem] font-mono px-1.5 py-0.5 rounded-md bg-card hover:bg-hover text-secondary hover:text-primary transition cursor-pointer"
             >
               {prefix}
             </button>
@@ -630,7 +656,7 @@ export const RightInspector = memo(function RightInspector({
             className="w-full px-2.5 py-1.5 pr-12 rounded-md bg-input border border-subtle focus:border-strong focus:outline-none text-xs text-primary placeholder:text-muted"
           />
           <span
-            className={`absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono ${
+            className={`absolute right-2 top-1/2 -translate-y-1/2 text-[0.7rem] font-mono ${
               summary.length > 72 ? 'text-rose-400' : summary.length > 50 ? 'text-amber-400' : 'text-muted'
             }`}
           >
@@ -646,7 +672,7 @@ export const RightInspector = memo(function RightInspector({
           className="w-full px-2.5 py-1.5 rounded-md bg-input border border-subtle focus:border-strong focus:outline-none text-xs text-primary placeholder:text-muted resize-none"
         />
 
-        <div className="flex items-center justify-between text-[11px] text-secondary">
+        <div className="flex items-center justify-between text-[0.74rem] text-secondary">
           <label className="flex items-center gap-1.5 cursor-pointer">
             <input
               type="checkbox"
@@ -670,7 +696,7 @@ export const RightInspector = memo(function RightInspector({
 
         {confirmOverride ? (
           <div className="border-l-2 border-l-rose-400 bg-card rounded-r-md p-2 space-y-1.5">
-            <div className="text-[11px] text-rose-300 flex items-center gap-1.5">
+            <div className="text-[0.74rem] text-rose-300 flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>Override Secret Guard warning?</span>
             </div>
@@ -678,14 +704,14 @@ export const RightInspector = memo(function RightInspector({
               <button
                 type="button"
                 onClick={() => handleCommitClick(true)}
-                className="flex-1 py-1 rounded bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-semibold cursor-pointer"
+                className="flex-1 py-1 rounded bg-rose-500 hover:bg-rose-400 text-white text-[0.74rem] font-semibold cursor-pointer"
               >
                 Commit Anyway
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmOverride(false)}
-                className="px-2.5 py-1 rounded bg-panel border border-subtle text-[11px] text-secondary cursor-pointer"
+                className="px-2.5 py-1 rounded bg-panel border border-subtle text-[0.74rem] text-secondary cursor-pointer"
               >
                 Cancel
               </button>
@@ -721,6 +747,7 @@ function CommitFileTreeNode({
   node,
   depth,
   commitSha,
+  activeDiffTarget,
   collapsedDirs,
   onToggleDir,
   onOpenDiff,
@@ -730,6 +757,7 @@ function CommitFileTreeNode({
   node: FileTreeNode;
   depth: number;
   commitSha: string;
+  activeDiffTarget?: { path: string; staged: boolean; commit?: string } | null;
   collapsedDirs: Record<string, boolean>;
   onToggleDir: (dir: string) => void;
   onOpenDiff: (opts: { path: string; staged: boolean; commit?: string }) => void;
@@ -757,7 +785,7 @@ function CommitFileTreeNode({
           ) : (
             <FolderOpen className="w-3.5 h-3.5 text-muted shrink-0" />
           )}
-          <span className="truncate font-mono text-[11px]">{node.name}</span>
+          <span className="truncate font-mono text-[0.74rem]">{node.name}</span>
         </div>
         {!isCollapsed &&
           node.children.map((child) => (
@@ -766,6 +794,7 @@ function CommitFileTreeNode({
               node={child}
               depth={depth + 1}
               commitSha={commitSha}
+              activeDiffTarget={activeDiffTarget}
               collapsedDirs={collapsedDirs}
               onToggleDir={onToggleDir}
               onOpenDiff={onOpenDiff}
@@ -778,12 +807,17 @@ function CommitFileTreeNode({
   }
 
   const f = node.file!;
+  const active = isFileDiffActive(activeDiffTarget, f.path, false, commitSha);
 
   return (
     <div
       style={{ paddingLeft: `${depth * 12 + 8}px` }}
       onClick={() => onOpenDiff({ path: f.path, staged: false, commit: commitSha })}
-      className="group py-1.5 pr-2 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer rounded"
+      className={`group py-1.5 pr-2 flex items-center justify-between gap-2 cursor-pointer rounded border-l-2 ${
+        active
+          ? 'bg-cyan-500/15 border-l-cyan-400 text-primary'
+          : 'border-l-transparent hover:bg-hover'
+      }`}
     >
       <div className="flex items-center gap-2 min-w-0">
         <FileStatusIcon status={f.status} />
@@ -820,12 +854,14 @@ function CommitFileTreeNode({
 function WipFileRow({
   file,
   staged,
+  active,
   onOpenDiff,
   onToggleStage,
   onDiscard,
 }: {
   file: StatusFileEntry;
   staged: boolean;
+  active?: boolean;
   onOpenDiff: () => void;
   onToggleStage: () => void;
   onDiscard?: () => void;
@@ -833,14 +869,20 @@ function WipFileRow({
   return (
     <div
       onClick={onOpenDiff}
-      className="group py-1.5 px-1 flex items-center justify-between gap-2 hover:bg-hover cursor-pointer transition rounded"
+      data-testid={`wip-file-${staged ? 'staged' : 'unstaged'}`}
+      data-active-diff={active ? 'true' : undefined}
+      className={`group py-1.5 px-1.5 flex items-center justify-between gap-2 cursor-pointer transition rounded border-l-2 ${
+        active
+          ? 'bg-cyan-500/15 border-l-cyan-400 text-primary'
+          : 'border-l-transparent hover:bg-hover'
+      }`}
     >
       <div className="flex items-center gap-2 min-w-0">
         <FileStatusIcon status={file.status} />
         <div className="min-w-0">
           <div className="text-xs font-medium text-primary truncate">{basename(file.path)}</div>
           {dirname(file.path) && (
-            <div className="text-[10px] text-muted truncate font-mono">{dirname(file.path)}</div>
+            <div className="text-[0.7rem] text-muted truncate font-mono">{dirname(file.path)}</div>
           )}
         </div>
       </div>

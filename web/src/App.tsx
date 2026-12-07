@@ -8,6 +8,8 @@ import {
   Info,
   Monitor,
   RefreshCw,
+  Search,
+  Terminal,
   X,
 } from 'lucide-react';
 import { api, ApiError } from './api/client';
@@ -37,25 +39,28 @@ import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import { UpdateModal } from './components/UpdateModal';
 import { WelcomeScreen } from './components/WelcomeScreen';
-import type {
-  AppMode,
-  CommitDetailResponse,
-  GraphPrefs,
-  GraphResponse,
-  HealthResponse,
-  ProviderAccount,
-  PullMode,
-  PullRequest,
-  PushRejectedInfo,
-  RefsResponse,
-  RepoSummary,
-  SecretFinding,
-  SecurityStatusResponse,
-  ShortcutPrefs,
-  SshKeyItem,
-  StatusResponse,
-  ThemeName,
-  UpdateCheckResponse,
+import {
+  UI_SCALE_OPTIONS,
+  type AppMode,
+  type CommitDetailResponse,
+  type GraphPrefs,
+  type GraphResponse,
+  type HealthResponse,
+  type ProviderAccount,
+  type PullMode,
+  type PullRequest,
+  type PushRejectedInfo,
+  type RefsResponse,
+  type RepoSummary,
+  type SecretFinding,
+  type SecurityStatusResponse,
+  type ShortcutPrefs,
+  type SshKeyItem,
+  type StatusResponse,
+  type TerminalShell,
+  type ThemeName,
+  type UiScale,
+  type UpdateCheckResponse,
 } from './types/api';
 
 const DEFAULT_SHORTCUT_PREFS: ShortcutPrefs = {
@@ -77,6 +82,25 @@ const LEGACY_THEME_MAP: Record<string, ThemeName> = {
   'crisp-light': 'studio-light',
 };
 const PULL_MODES: PullMode[] = ['fast_forward_if_possible', 'fast_forward_only', 'rebase'];
+const TERMINAL_SHELLS: TerminalShell[] = [
+  'auto',
+  'wt',
+  'powershell',
+  'pwsh',
+  'git-bash',
+  'cmd',
+  'terminal',
+  'iterm',
+  'explorer',
+  'finder',
+  'folder',
+];
+
+function parseUiScale(raw: unknown): UiScale {
+  const num = Number(raw);
+  const match = UI_SCALE_OPTIONS.find((opt) => Math.abs(opt - num) < 0.001);
+  return match ?? 1;
+}
 
 interface RepoViewSnapshot {
   graph: GraphResponse | null;
@@ -134,15 +158,24 @@ export function App() {
   });
 
   const [pushRejected, setPushRejected] = useState<PushRejectedInfo | null>(null);
+  const [uiScale, setUiScale] = useState<UiScale>(() =>
+    parseUiScale(localStorage.getItem('gittd_ui_scale')),
+  );
+  const [terminalShell, setTerminalShell] = useState<TerminalShell>(() => {
+    const raw = localStorage.getItem('gittd_terminal_shell') as TerminalShell | null;
+    return raw && TERMINAL_SHELLS.includes(raw) ? raw : 'auto';
+  });
+  const [showZoomPopover, setShowZoomPopover] = useState(false);
+  const zoomPopoverRef = useRef<HTMLDivElement | null>(null);
 
   // Resizable Pane Widths & Visibility
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const raw = Number(localStorage.getItem('gittd_sidebar_width'));
-    return Number.isFinite(raw) && raw >= 190 && raw <= 420 ? raw : 228;
+    return Number.isFinite(raw) && raw >= 200 && raw <= 440 ? raw : 260;
   });
   const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
     const raw = Number(localStorage.getItem('gittd_inspector_width'));
-    return Number.isFinite(raw) && raw >= 290 && raw <= 580 ? raw : 340;
+    return Number.isFinite(raw) && raw >= 300 && raw <= 640 ? raw : 380;
   });
   const [showSidebar, setShowSidebar] = useState<boolean>(
     () => localStorage.getItem('gittd_show_sidebar') !== 'false',
@@ -252,6 +285,25 @@ export function App() {
   reposRef.current = repos;
   const shortcutPrefsRef = useRef<ShortcutPrefs>(shortcutPrefs);
   shortcutPrefsRef.current = shortcutPrefs;
+  const terminalShellRef = useRef<TerminalShell>(terminalShell);
+  terminalShellRef.current = terminalShell;
+  const diffTargetRef = useRef(diffTarget);
+  diffTargetRef.current = diffTarget;
+  const hasTopModalRef = useRef(false);
+  hasTopModalRef.current = Boolean(
+    showCommandPalette ||
+      showShortcuts ||
+      settingsTab ||
+      repoModalState.open ||
+      integrationsTab ||
+      showSecurity ||
+      showUpdates ||
+      showReflog ||
+      compareTarget ||
+      fileHistoryPath ||
+      conflictPath ||
+      promptModal,
+  );
   const toastIdRef = useRef(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -304,16 +356,60 @@ export function App() {
     if (prefsHydratedRef.current) api.saveUiPrefs({ showInspector }).catch(() => {});
   }, [showInspector]);
 
+  useEffect(() => {
+    document.documentElement.style.setProperty('--ui-scale', String(uiScale));
+    localStorage.setItem('gittd_ui_scale', String(uiScale));
+    if (prefsHydratedRef.current) api.saveUiPrefs({ uiScale }).catch(() => {});
+  }, [uiScale]);
+
+  useEffect(() => {
+    localStorage.setItem('gittd_terminal_shell', terminalShell);
+    if (prefsHydratedRef.current) api.saveUiPrefs({ terminalShell }).catch(() => {});
+  }, [terminalShell]);
+
+  useEffect(() => {
+    if (!showZoomPopover) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (zoomPopoverRef.current && !zoomPopoverRef.current.contains(e.target as Node)) {
+        setShowZoomPopover(false);
+      }
+    };
+    window.addEventListener('mousedown', onDocDown);
+    return () => window.removeEventListener('mousedown', onDocDown);
+  }, [showZoomPopover]);
+
+  const stepUiScale = useCallback((delta: number) => {
+    setUiScale((curr) => {
+      const idx = UI_SCALE_OPTIONS.findIndex((opt) => Math.abs(opt - curr) < 0.001);
+      const curIdx = idx === -1 ? UI_SCALE_OPTIONS.indexOf(1) : idx;
+      const nextIdx = Math.max(0, Math.min(UI_SCALE_OPTIONS.length - 1, curIdx + delta));
+      return UI_SCALE_OPTIONS[nextIdx];
+    });
+  }, []);
+
+  const handleOpenTerminal = useCallback(
+    async (shellOverride?: TerminalShell) => {
+      const repo = activeRepoRef.current;
+      if (!repo) return;
+      try {
+        await api.openTerminal(repo, shellOverride ?? terminalShellRef.current);
+      } catch (e) {
+        notify('error', e instanceof Error ? e.message : 'Failed to open terminal');
+      }
+    },
+    [notify],
+  );
+
   // Drag resize handlers
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!draggingRef.current) return;
       if (draggingRef.current === 'left') {
-        const next = Math.max(190, Math.min(420, e.clientX));
+        const next = Math.max(200, Math.min(440, e.clientX));
         sidebarWidthRef.current = next;
         setSidebarWidth(next);
       } else {
-        const next = Math.max(290, Math.min(580, window.innerWidth - e.clientX));
+        const next = Math.max(300, Math.min(640, window.innerWidth - e.clientX));
         inspectorWidthRef.current = next;
         setInspectorWidth(next);
       }
@@ -379,6 +475,18 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key === ',' && !e.altKey) {
         e.preventDefault();
         setSettingsTab((curr) => (curr ? null : 'general'));
+      } else if ((e.ctrlKey || e.metaKey) && (e.code === 'Backquote' || e.key === '`') && activeRepo) {
+        e.preventDefault();
+        void handleOpenTerminal();
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+') && !e.altKey) {
+        e.preventDefault();
+        stepUiScale(1);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '-' && !e.altKey) {
+        e.preventDefault();
+        stepUiScale(-1);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '0' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setUiScale(1);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setShowCommandPalette((v) => !v);
@@ -416,14 +524,19 @@ export function App() {
         e.preventDefault();
         setShowShortcuts((v) => !v);
       } else if (e.key === 'Escape') {
-        setShowCommandPalette(false);
-        setShowShortcuts(false);
-        setSettingsTab(null);
+        setShowZoomPopover(false);
+        if (hasTopModalRef.current) {
+          setShowCommandPalette(false);
+          setShowShortcuts(false);
+          setSettingsTab(null);
+        } else if (diffTargetRef.current) {
+          setDiffTarget(null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeRepo, notify]);
+  }, [activeRepo, handleOpenTerminal, notify, stepUiScale]);
 
   const clearRepoViewState = useCallback(() => {
     setSelectedSha(null);
@@ -742,7 +855,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.1'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.13'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -818,19 +931,31 @@ export function App() {
           }
           if (
             typeof serverPrefs.sidebarWidth === 'number' &&
-            serverPrefs.sidebarWidth >= 190 &&
-            serverPrefs.sidebarWidth <= 420
+            serverPrefs.sidebarWidth >= 200 &&
+            serverPrefs.sidebarWidth <= 440
           ) {
             localStorage.setItem('gittd_sidebar_width', String(serverPrefs.sidebarWidth));
             setSidebarWidth(serverPrefs.sidebarWidth);
           }
           if (
             typeof serverPrefs.inspectorWidth === 'number' &&
-            serverPrefs.inspectorWidth >= 290 &&
-            serverPrefs.inspectorWidth <= 580
+            serverPrefs.inspectorWidth >= 300 &&
+            serverPrefs.inspectorWidth <= 640
           ) {
             localStorage.setItem('gittd_inspector_width', String(serverPrefs.inspectorWidth));
             setInspectorWidth(serverPrefs.inspectorWidth);
+          }
+          if (typeof serverPrefs.uiScale === 'number') {
+            const parsedScale = parseUiScale(serverPrefs.uiScale);
+            localStorage.setItem('gittd_ui_scale', String(parsedScale));
+            setUiScale(parsedScale);
+          }
+          if (
+            typeof serverPrefs.terminalShell === 'string' &&
+            TERMINAL_SHELLS.includes(serverPrefs.terminalShell as TerminalShell)
+          ) {
+            localStorage.setItem('gittd_terminal_shell', serverPrefs.terminalShell);
+            setTerminalShell(serverPrefs.terminalShell as TerminalShell);
           }
           if (serverPrefs.graphPrefs && typeof serverPrefs.graphPrefs === 'object') {
             const mergedGraph = {
@@ -1011,6 +1136,7 @@ export function App() {
       const repoAtCall = activeRepoRef.current;
       if (!repoAtCall) return;
       const cSeq = ++commitReqSeqRef.current;
+      setDiffTarget(null);
       setInspectorMode('commit');
       setSelectedSha(sha);
 
@@ -1491,10 +1617,26 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.12');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.13');
 
   const commandList: CommandItem[] = useMemo(
     () => [
+      {
+        id: 'terminal',
+        label: 'Open Terminal in Repository (Ctrl+`)',
+        category: 'Repository',
+        run: () => {
+          void handleOpenTerminal();
+        },
+      },
+      {
+        id: 'open-folder',
+        label: 'Open Repository Folder',
+        category: 'Repository',
+        run: () => {
+          void handleOpenTerminal('explorer');
+        },
+      },
       {
         id: 'settings',
         label: 'Open Settings & Preferences (Ctrl+,)',
@@ -1721,6 +1863,9 @@ export function App() {
         onOpenReflog={handleOpenReflog}
         onOpenSettings={handleOpenSettings}
         onCycleTheme={cycleTheme}
+        terminalShell={terminalShell}
+        osName={health?.os}
+        onOpenTerminal={handleOpenTerminal}
       />
 
       {/* Sleek 2px Top Shimmer Bar while syncing switched repo */}
@@ -1772,7 +1917,10 @@ export function App() {
                   accounts={accounts}
                   headBranch={graph?.head_branch ?? status?.branch ?? null}
                   branchFilter={branchFilter}
-                  onSelectBranchFilter={setBranchFilter}
+                  onSelectBranchFilter={(b) => {
+                    setDiffTarget(null);
+                    setBranchFilter(b);
+                  }}
                   onCheckoutBranch={handleCheckout}
                   onDeleteBranch={handleDeleteBranch}
                   onMergeBranch={handleMergeBranch}
@@ -1792,33 +1940,69 @@ export function App() {
               </>
             )}
 
-            <CommitGraph
-              graph={graph}
-              status={status}
-              selectedSha={selectedSha}
-              inspectorMode={inspectorMode}
-              search={search}
-              branchFilter={branchFilter}
-              prefs={graphPrefs}
-              onChangePrefs={handleChangeGraphPrefs}
-              onSearchChange={setSearch}
-              onClearBranchFilter={handleClearBranchFilter}
-              onToggleFocusBranch={handleToggleFocusBranch}
-              onSelectWip={handleSelectWip}
-              onSelectCommit={handleSelectCommit}
-              onPrefetchCommit={prefetchCommitDetail}
-              onLoadMore={handleLoadMoreGraph}
-              onCheckout={handleCheckout}
-              onCreateBranchAt={handleCreateBranchAt}
-              onCreateTagAt={handleCreateTagAt}
-              onMergeRef={handleMergeBranch}
-              onRebaseOnto={handleRebaseOnto}
-              onCherryPick={handleCherryPick}
-              onRevert={handleRevert}
-              onReset={handleReset}
-              onCompareRevisions={handleCompareRevisions}
-              onCopySha={handleCopySha}
-            />
+            {diffTarget && activeRepo ? (
+              <DiffViewer
+                inline
+                repo={activeRepo}
+                target={diffTarget}
+                onClose={() => setDiffTarget(null)}
+                onStagePatch={async (patch, unstage) => {
+                  if (unstage) await api.unstage(activeRepo, { patch });
+                  else await api.stage(activeRepo, { patch });
+                  evictRepoDerivedCaches(activeRepo);
+                  await refreshRepoData(activeRepo);
+                }}
+                onStageFile={async (path) => {
+                  await api.stage(activeRepo, { paths: [path] });
+                  evictRepoDerivedCaches(activeRepo);
+                  await refreshRepoData(activeRepo);
+                  setDiffTarget((prev) => (prev ? { ...prev, staged: true } : prev));
+                }}
+                onUnstageFile={async (path) => {
+                  await api.unstage(activeRepo, { paths: [path] });
+                  evictRepoDerivedCaches(activeRepo);
+                  await refreshRepoData(activeRepo);
+                  setDiffTarget((prev) => (prev ? { ...prev, staged: false } : prev));
+                }}
+                onDiscardFile={async (path) => {
+                  await api.discard(activeRepo, { paths: [path], include_untracked: true });
+                  evictRepoDerivedCaches(activeRepo);
+                  await refreshRepoData(activeRepo);
+                  setDiffTarget(null);
+                  notify('success', `Discarded changes in ${path}`);
+                }}
+                onOpenFileHistory={setFileHistoryPath}
+              />
+            ) : (
+              <CommitGraph
+                graph={graph}
+                status={status}
+                selectedSha={selectedSha}
+                inspectorMode={inspectorMode}
+                search={search}
+                branchFilter={branchFilter}
+                uiScale={uiScale}
+                prefs={graphPrefs}
+                onChangePrefs={handleChangeGraphPrefs}
+                onSearchChange={setSearch}
+                onClearBranchFilter={handleClearBranchFilter}
+                onToggleFocusBranch={handleToggleFocusBranch}
+                onSelectWip={handleSelectWip}
+                onSelectCommit={handleSelectCommit}
+                onPrefetchCommit={prefetchCommitDetail}
+                onLoadMore={handleLoadMoreGraph}
+                onCheckout={handleCheckout}
+                onCreateBranchAt={handleCreateBranchAt}
+                onCreateTagAt={handleCreateTagAt}
+                onMergeRef={handleMergeBranch}
+                onRebaseOnto={handleRebaseOnto}
+                onCherryPick={handleCherryPick}
+                onRevert={handleRevert}
+                onReset={handleReset}
+                onCompareRevisions={handleCompareRevisions}
+                onCopySha={handleCopySha}
+              />
+            )}
 
             {showInspector && (
               <>
@@ -1834,6 +2018,7 @@ export function App() {
                   mode={inspectorMode}
                   selectedSha={selectedSha}
                   selectedCommitNode={selectedCommitNode}
+                  activeDiffTarget={diffTarget}
                   status={status}
                   commitDetail={commitDetail}
                   secretFindings={secretFindings}
@@ -1860,8 +2045,19 @@ export function App() {
       </main>
 
       {/* Bottom Status Bar */}
-      <footer className="h-7 px-3.5 bg-canvas border-t border-subtle flex items-center justify-between text-[11px] text-muted select-none shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <footer className="h-7 px-3.5 bg-canvas border-t border-subtle flex items-center justify-between text-[0.74rem] text-muted select-none shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {activeRepo && (
+            <button
+              type="button"
+              data-testid="footer-terminal-btn"
+              onClick={() => void handleOpenTerminal()}
+              title="Open Terminal in Repository (Ctrl+`)"
+              className="p-0.5 rounded hover:bg-hover text-emerald-400 hover:text-emerald-300 cursor-pointer shrink-0"
+            >
+              <Terminal className="w-3.5 h-3.5" />
+            </button>
+          )}
           <span className="font-mono truncate max-w-md text-secondary">{activeRepo || 'No repository'}</span>
           {status?.upstream && (
             <span className="hidden sm:inline font-mono text-muted">
@@ -1871,6 +2067,54 @@ export function App() {
         </div>
         <div className="flex items-center gap-2.5 shrink-0 font-mono">
           {health?.git_version && <span className="hidden md:inline">{health.git_version}</span>}
+          <div ref={zoomPopoverRef} className="relative">
+            <button
+              type="button"
+              data-testid="footer-zoom-btn"
+              onClick={() => setShowZoomPopover((v) => !v)}
+              title="Adjust Interface Scale (Ctrl+= / Ctrl+- / Ctrl+0)"
+              className="h-5 px-2 rounded-full bg-panel border border-subtle hover:border-strong text-[0.74rem] text-secondary hover:text-primary flex items-center gap-1 cursor-pointer transition"
+            >
+              <Search className="w-3 h-3 text-cyan-400" />
+              <span>{Math.round(uiScale * 100)}%</span>
+            </button>
+            {showZoomPopover && (
+              <div
+                data-testid="footer-zoom-popover"
+                className="absolute right-0 bottom-full mb-1.5 z-50 rounded-lg bg-card border border-strong shadow-elevated p-1.5 flex items-center gap-1 text-xs"
+              >
+                <button
+                  type="button"
+                  data-testid="zoom-out-btn"
+                  disabled={uiScale <= UI_SCALE_OPTIONS[0]}
+                  onClick={() => stepUiScale(-1)}
+                  className="px-2 py-1 rounded hover:bg-hover text-primary disabled:opacity-35 cursor-pointer"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  data-testid="zoom-reset-btn"
+                  onClick={() => {
+                    setUiScale(1);
+                    setShowZoomPopover(false);
+                  }}
+                  className="px-2 py-1 rounded bg-panel border border-subtle hover:border-strong text-cyan-300 cursor-pointer"
+                >
+                  Reset 100%
+                </button>
+                <button
+                  type="button"
+                  data-testid="zoom-in-btn"
+                  disabled={uiScale >= UI_SCALE_OPTIONS[UI_SCALE_OPTIONS.length - 1]}
+                  onClick={() => stepUiScale(1)}
+                  className="px-2 py-1 rounded hover:bg-hover text-primary disabled:opacity-35 cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             data-testid="footer-update-btn"
@@ -1883,7 +2127,7 @@ export function App() {
                 ? `Update available: v${updateInfo.latest_version} — Click to update`
                 : `Git TD v${appVersion} — Click to check for updates`
             }
-            className={`h-5 px-2 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition cursor-pointer ${
+            className={`h-5 px-2 rounded-full border text-[0.74rem] font-medium flex items-center gap-1.5 transition cursor-pointer ${
               updateProgress || updateInfo?.update_available
                 ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300 hover:bg-emerald-500/30'
                 : 'bg-indigo-500/15 border-indigo-400/35 text-indigo-300 hover:bg-indigo-500/25'
@@ -1918,20 +2162,6 @@ export function App() {
       </footer>
 
       {/* Modals */}
-      {diffTarget && activeRepo && (
-        <DiffViewer
-          repo={activeRepo}
-          target={diffTarget}
-          onClose={() => setDiffTarget(null)}
-          onStagePatch={async (patch, unstage) => {
-            if (unstage) await api.unstage(activeRepo, { patch });
-            else await api.stage(activeRepo, { patch });
-            evictRepoDerivedCaches(activeRepo);
-            await refreshRepoData(activeRepo);
-          }}
-        />
-      )}
-
       {conflictPath && activeRepo && (
         <ConflictResolver
           repo={activeRepo}
@@ -1987,6 +2217,11 @@ export function App() {
           onChangeTheme={setTheme}
           nodeStyle={graphPrefs.nodeStyle ?? 'avatars'}
           onChangeNodeStyle={handleChangeNodeStyle}
+          uiScale={uiScale}
+          onChangeUiScale={setUiScale}
+          terminalShell={terminalShell}
+          onChangeTerminalShell={setTerminalShell}
+          osName={health?.os}
           pullMode={pullMode}
           onChangePullMode={setPullMode}
           defaultCloneDir={defaultCloneDir}
@@ -2058,7 +2293,10 @@ export function App() {
           initialBase={compareTarget.base}
           initialHead={compareTarget.head}
           onClose={() => setCompareTarget(null)}
-          onOpenDiff={(opts) => setDiffTarget(opts)}
+          onOpenDiff={(opts) => {
+            setCompareTarget(null);
+            setDiffTarget(opts);
+          }}
         />
       )}
 
@@ -2067,7 +2305,10 @@ export function App() {
           repo={activeRepo}
           path={fileHistoryPath}
           onClose={() => setFileHistoryPath(null)}
-          onOpenDiff={(opts) => setDiffTarget(opts)}
+          onOpenDiff={(opts) => {
+            setFileHistoryPath(null);
+            setDiffTarget(opts);
+          }}
         />
       )}
 

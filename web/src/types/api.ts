@@ -583,3 +583,25 @@ export interface ShortcutPrefs {
   repoSwitchModifier: RepoSwitchModifier;
   showTabNumbers: boolean;
 }
+
+export type TerminalShell =
+  | 'auto'
+  | 'wt'
+  | 'powershell'
+  | 'pwsh'
+  | 'git-bash'
+  | 'cmd'
+  | 'terminal'
+  | 'iterm'
+  | 'explorer'
+  | 'finder'
+  | 'folder';
+
+export interface OpenTerminalResponse {
+  ok: boolean;
+  shell: string;
+  path: string;
+}
+
+export const UI_SCALE_OPTIONS = [0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.25] as const;
+export type UiScale = (typeof UI_SCALE_OPTIONS)[number];

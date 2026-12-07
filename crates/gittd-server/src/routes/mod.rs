@@ -3,6 +3,7 @@ pub mod providers;
 pub mod repos;
 pub mod security;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -192,6 +193,346 @@ async fn open_external_url_handler(
     Ok(Json(OpenExternalUrlResponse { ok: true }))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct OpenTerminalRequest {
+    pub path: String,
+    pub shell: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpenTerminalResponse {
+    pub ok: bool,
+    pub shell: String,
+    pub path: String,
+}
+
+fn strip_non_root_trailing_separators(mut s: String) -> String {
+    while s.len() > 1 && (s.ends_with('/') || s.ends_with('\\')) {
+        #[cfg(windows)]
+        {
+            let bytes = s.as_bytes();
+            if bytes.len() == 3 && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/') {
+                break;
+            }
+        }
+        s.pop();
+    }
+    s
+}
+
+pub fn validate_terminal_dir(raw: &str) -> Result<PathBuf, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err(ApiError::bad_request(
+            "directory path must be non-empty and free of control characters",
+        ));
+    }
+    let candidate = Path::new(trimmed);
+    let canon = std::fs::canonicalize(candidate).map_err(|_| {
+        ApiError::bad_request(format!(
+            "directory does not exist or is inaccessible: {trimmed}"
+        ))
+    })?;
+    if !canon.is_dir() {
+        return Err(ApiError::bad_request(format!(
+            "path is not a directory: {trimmed}"
+        )));
+    }
+    let display = gittd_core::clean_display_path(&canon);
+    let cleaned = strip_non_root_trailing_separators(display);
+    let final_path = PathBuf::from(&cleaned);
+    if !final_path.is_dir() {
+        return Err(ApiError::bad_request(format!(
+            "path is not a directory: {cleaned}"
+        )));
+    }
+    Ok(final_path)
+}
+
+pub fn normalize_terminal_shell(raw: Option<&str>) -> Result<&'static str, ApiError> {
+    match raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("auto") => Ok("auto"),
+        Some("wt") => Ok("wt"),
+        Some("powershell") => Ok("powershell"),
+        Some("pwsh") => Ok("pwsh"),
+        Some("git-bash") => Ok("git-bash"),
+        Some("cmd") => Ok("cmd"),
+        Some("explorer") => Ok("explorer"),
+        Some("terminal") => Ok("terminal"),
+        Some("iterm") => Ok("iterm"),
+        Some("finder") => Ok("finder"),
+        Some("folder") => Ok("folder"),
+        Some(other) => Err(ApiError::bad_request(format!(
+            "unsupported terminal shell '{other}'"
+        ))),
+    }
+}
+
+#[cfg(windows)]
+fn try_spawn_wt(dir: &Path) -> bool {
+    if std::process::Command::new("wt.exe")
+        .arg("-d")
+        .arg(dir)
+        .spawn()
+        .is_ok()
+    {
+        return true;
+    }
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let wt_path = PathBuf::from(local_app_data)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if wt_path.is_file()
+            && std::process::Command::new(wt_path)
+                .arg("-d")
+                .arg(dir)
+                .spawn()
+                .is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn try_spawn_console_shell(program: &str, args: &[&str], dir: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+    std::process::Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()
+        .is_ok()
+}
+
+#[cfg(windows)]
+fn find_git_bash_exe() -> Option<PathBuf> {
+    let mut exec_cmd = std::process::Command::new("git");
+    exec_cmd.arg("--exec-path");
+    crate::hide_std_console_window(&mut exec_cmd);
+    if let Ok(out) = exec_cmd.output() {
+        if out.status.success() {
+            let exec_path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !exec_path.is_empty() {
+                let mut cur = PathBuf::from(exec_path);
+                for _ in 0..3 {
+                    let candidate = cur.join("git-bash.exe");
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                    if !cur.pop() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut static_candidates = vec![
+        PathBuf::from(r"C:\Program Files\Git\git-bash.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\Git\git-bash.exe"),
+    ];
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        static_candidates.push(
+            PathBuf::from(local_app_data)
+                .join("Programs")
+                .join("Git")
+                .join("git-bash.exe"),
+        );
+    }
+    static_candidates.into_iter().find(|p| p.is_file())
+}
+
+#[cfg(windows)]
+fn spawn_external_terminal(dir: &Path, shell: &str) -> Result<String, ApiError> {
+    match shell {
+        "auto" | "terminal" | "iterm" => {
+            if try_spawn_wt(dir) {
+                Ok("wt".to_string())
+            } else if try_spawn_console_shell("pwsh.exe", &["-NoExit"], dir) {
+                Ok("pwsh".to_string())
+            } else if try_spawn_console_shell("powershell.exe", &["-NoExit"], dir) {
+                Ok("powershell".to_string())
+            } else if try_spawn_console_shell("cmd.exe", &["/K"], dir) {
+                Ok("cmd".to_string())
+            } else {
+                Err(ApiError::internal(
+                    "failed to launch any supported terminal (wt, pwsh, powershell, cmd)",
+                ))
+            }
+        }
+        "wt" => {
+            if try_spawn_wt(dir) {
+                Ok("wt".to_string())
+            } else {
+                Err(ApiError::internal(
+                    "failed to launch Windows Terminal (wt.exe)",
+                ))
+            }
+        }
+        "powershell" | "pwsh" => {
+            if try_spawn_console_shell("pwsh.exe", &["-NoExit"], dir) {
+                Ok("pwsh".to_string())
+            } else if try_spawn_console_shell("powershell.exe", &["-NoExit"], dir) {
+                Ok("powershell".to_string())
+            } else {
+                Err(ApiError::internal(
+                    "failed to launch PowerShell (pwsh.exe / powershell.exe)",
+                ))
+            }
+        }
+        "git-bash" => {
+            let bash_exe = find_git_bash_exe().ok_or_else(|| {
+                ApiError::internal("Git Bash (git-bash.exe) could not be located on this system")
+            })?;
+            let mut cd_arg = std::ffi::OsString::from("--cd=");
+            cd_arg.push(dir.as_os_str());
+            std::process::Command::new(bash_exe)
+                .arg(cd_arg)
+                .spawn()
+                .map_err(|e| ApiError::internal(format!("failed to launch Git Bash: {e}")))?;
+            Ok("git-bash".to_string())
+        }
+        "cmd" => {
+            if try_spawn_console_shell("cmd.exe", &["/K"], dir) {
+                Ok("cmd".to_string())
+            } else {
+                Err(ApiError::internal("failed to launch cmd.exe"))
+            }
+        }
+        "explorer" | "folder" | "finder" => {
+            std::process::Command::new("explorer.exe")
+                .arg(dir)
+                .spawn()
+                .map_err(|e| ApiError::internal(format!("failed to open Explorer: {e}")))?;
+            Ok("explorer".to_string())
+        }
+        other => Err(ApiError::bad_request(format!(
+            "unsupported terminal shell '{other}'"
+        ))),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_external_terminal(dir: &Path, shell: &str) -> Result<String, ApiError> {
+    match shell {
+        "iterm" => {
+            if let Ok(status) = std::process::Command::new("open")
+                .args(["-a", "iTerm"])
+                .arg(dir)
+                .status()
+            {
+                if status.success() {
+                    return Ok("iterm".to_string());
+                }
+            }
+            std::process::Command::new("open")
+                .args(["-a", "Terminal"])
+                .arg(dir)
+                .spawn()
+                .map_err(|e| ApiError::internal(format!("failed to open Terminal.app: {e}")))?;
+            Ok("terminal".to_string())
+        }
+        "finder" | "folder" | "explorer" => {
+            std::process::Command::new("open")
+                .arg(dir)
+                .spawn()
+                .map_err(|e| ApiError::internal(format!("failed to open Finder: {e}")))?;
+            Ok("finder".to_string())
+        }
+        _ => {
+            std::process::Command::new("open")
+                .args(["-a", "Terminal"])
+                .arg(dir)
+                .spawn()
+                .map_err(|e| ApiError::internal(format!("failed to open Terminal.app: {e}")))?;
+            Ok("terminal".to_string())
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn spawn_external_terminal(dir: &Path, shell: &str) -> Result<String, ApiError> {
+    if matches!(shell, "folder" | "explorer" | "finder") {
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| ApiError::internal(format!("failed to open folder: {e}")))?;
+        return Ok("folder".to_string());
+    }
+
+    let mut gnome_arg = std::ffi::OsString::from("--working-directory=");
+    gnome_arg.push(dir.as_os_str());
+    let mut alacritty_arg = std::ffi::OsString::from("--working-directory=");
+    alacritty_arg.push(dir.as_os_str());
+    let mut kitty_arg = std::ffi::OsString::from("--directory=");
+    kitty_arg.push(dir.as_os_str());
+
+    let candidates: &[(&str, &[&std::ffi::OsStr], &str)] = &[
+        ("x-terminal-emulator", &[], "x-terminal-emulator"),
+        (
+            "gnome-terminal",
+            &[gnome_arg.as_os_str()],
+            "gnome-terminal",
+        ),
+        (
+            "konsole",
+            &[std::ffi::OsStr::new("--workdir"), dir.as_os_str()],
+            "konsole",
+        ),
+        ("alacritty", &[alacritty_arg.as_os_str()], "alacritty"),
+        ("kitty", &[kitty_arg.as_os_str()], "kitty"),
+        ("xterm", &[], "xterm"),
+    ];
+
+    for (bin, args, label) in candidates {
+        if std::process::Command::new(bin)
+            .args(*args)
+            .current_dir(dir)
+            .spawn()
+            .is_ok()
+        {
+            return Ok((*label).to_string());
+        }
+    }
+
+    Err(ApiError::internal(
+        "failed to launch any supported terminal emulator",
+    ))
+}
+
+async fn open_terminal_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<OpenTerminalRequest>,
+) -> Result<Json<OpenTerminalResponse>, ApiError> {
+    let dir = validate_terminal_dir(&req.path)?;
+    let shell = normalize_terminal_shell(req.shell.as_deref())?;
+    let launched_shell = spawn_external_terminal(&dir, shell)?;
+    let clean_path = dir.to_string_lossy().to_string();
+
+    state.record_audit(
+        "system.open_terminal",
+        "user",
+        &clean_path,
+        "success",
+        &format!("Opened terminal ({launched_shell}) at directory"),
+    );
+    Ok(Json(OpenTerminalResponse {
+        ok: true,
+        shell: launched_shell,
+        path: clean_path,
+    }))
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/health", get(health_handler))
@@ -201,6 +542,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(ui_prefs_get_handler).post(ui_prefs_post_handler),
         )
         .route("/system/open-url", post(open_external_url_handler))
+        .route("/system/open-terminal", post(open_terminal_handler))
         // Repositories
         .route("/repos", get(repos::list_repos))
         .route("/repos/open", post(repos::open_repo_handler))
@@ -354,7 +696,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_external_https_url;
+    use super::{normalize_terminal_shell, validate_external_https_url, validate_terminal_dir};
+    use tempfile::TempDir;
 
     #[test]
     fn validate_external_https_url_allows_token_urls_and_rejects_unsafe() {
@@ -382,6 +725,63 @@ mod tests {
             assert!(
                 validate_external_https_url(bad).is_err(),
                 "expected '{bad}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_terminal_dir_and_shell_allowlist() {
+        let tmp = TempDir::new().expect("create temp dir");
+        let dir_path = tmp.path().to_path_buf();
+        let dir_with_slash = format!("{}\\", dir_path.display());
+
+        let cleaned = validate_terminal_dir(&dir_with_slash).expect("valid dir should succeed");
+        let cleaned_str = cleaned.to_string_lossy();
+        assert!(cleaned.is_dir());
+        assert!(!cleaned_str.starts_with(r"\\?\"));
+        assert!(!cleaned_str.ends_with('\\') && !cleaned_str.ends_with('/'));
+
+        let file_path = dir_path.join("not-a-dir.txt");
+        std::fs::write(&file_path, "hello").unwrap();
+        assert!(validate_terminal_dir(&file_path.to_string_lossy()).is_err());
+
+        for bad_path in [
+            "",
+            "   ",
+            "path\0with-nul",
+            "path\nwith-newline",
+            &dir_path.join("does-not-exist").to_string_lossy(),
+        ] {
+            assert!(
+                validate_terminal_dir(bad_path).is_err(),
+                "expected path '{bad_path}' to be rejected"
+            );
+        }
+
+        assert_eq!(normalize_terminal_shell(None).unwrap(), "auto");
+        for allowed in [
+            "auto",
+            "wt",
+            "powershell",
+            "pwsh",
+            "git-bash",
+            "cmd",
+            "explorer",
+            "terminal",
+            "iterm",
+            "finder",
+            "folder",
+            " PowerShell ",
+        ] {
+            assert!(
+                normalize_terminal_shell(Some(allowed)).is_ok(),
+                "expected shell '{allowed}' to be accepted"
+            );
+        }
+        for bad_shell in ["bash -c id", "zsh;rm -rf /", "calc.exe", "unknown"] {
+            assert!(
+                normalize_terminal_shell(Some(bad_shell)).is_err(),
+                "expected shell '{bad_shell}' to be rejected"
             );
         }
     }

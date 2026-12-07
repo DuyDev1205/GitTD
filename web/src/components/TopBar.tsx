@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Command,
   Crosshair,
+  FolderOpen,
   GitBranch,
   HelpCircle,
   History,
@@ -24,6 +25,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Terminal,
   Undo2,
   Users,
   X,
@@ -36,6 +38,7 @@ import type {
   RepoSwitchModifier,
   SecurityStatusResponse,
   ShortcutPrefs,
+  TerminalShell,
   ThemeName,
 } from '../types/api';
 import { GitTdLogo } from './Logo';
@@ -93,6 +96,9 @@ interface TopBarProps {
   onOpenReflog: () => void;
   onOpenSettings: () => void;
   onCycleTheme: () => void;
+  terminalShell: TerminalShell;
+  osName?: string;
+  onOpenTerminal: (shell?: TerminalShell) => void;
 }
 
 const MODIFIER_LABELS: Record<RepoSwitchModifier, string> = {
@@ -149,9 +155,32 @@ export const TopBar = memo(function TopBar({
   onOpenReflog,
   onOpenSettings,
   onCycleTheme,
+  terminalShell,
+  osName,
+  onOpenTerminal,
 }: TopBarProps) {
   const vaultUnlocked = securityStatus?.vault_unlocked ?? false;
-  const [openMenu, setOpenMenu] = useState<'pull' | 'push' | 'branch' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'pull' | 'push' | 'branch' | 'terminal' | null>(null);
+  const isMacOs =
+    (osName ?? '').toLowerCase().includes('darwin') ||
+    (osName ?? '').toLowerCase().includes('mac') ||
+    (typeof navigator !== 'undefined' && navigator.platform.toLowerCase().includes('mac'));
+  const terminalOptions: Array<{ shell: TerminalShell; label: string; dividerBefore?: boolean }> =
+    isMacOs
+      ? [
+          { shell: 'auto', label: 'Auto (Default)' },
+          { shell: 'terminal', label: 'Terminal.app' },
+          { shell: 'iterm', label: 'iTerm2' },
+          { shell: 'explorer', label: 'Open Folder in Finder', dividerBefore: true },
+        ]
+      : [
+          { shell: 'auto', label: 'Auto (Default)' },
+          { shell: 'wt', label: 'Windows Terminal' },
+          { shell: 'powershell', label: 'PowerShell' },
+          { shell: 'git-bash', label: 'Git Bash' },
+          { shell: 'cmd', label: 'Command Prompt' },
+          { shell: 'explorer', label: 'Open Folder in Explorer', dividerBefore: true },
+        ];
   const [aliasEditor, setAliasEditor] = useState<{
     repo: RepoSummary;
     alias: string;
@@ -255,7 +284,7 @@ export const TopBar = memo(function TopBar({
                 >
                   {slotNum && shortcutPrefs.showTabNumbers && (
                     <span
-                      className={`text-[10px] font-mono px-1 py-px rounded leading-none shrink-0 ${
+                      className={`text-[0.7rem] font-mono px-1 py-px rounded leading-none shrink-0 ${
                         isActive
                           ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/35'
                           : 'bg-card/80 text-muted border border-subtle'
@@ -357,7 +386,7 @@ export const TopBar = memo(function TopBar({
                   />
                   <Users className="w-3.5 h-3.5 text-cyan-400" />
                   <span className="hidden xl:inline font-medium">Accounts</span>
-                  <span className="font-mono text-[11px] text-muted">{accounts.length}</span>
+                  <span className="font-mono text-[0.74rem] text-muted">{accounts.length}</span>
                 </button>
 
                 <button
@@ -381,7 +410,7 @@ export const TopBar = memo(function TopBar({
                   )}
                   <span className="hidden xl:inline">Security</span>
                   {secretFindingsCount > 0 && (
-                    <span className="font-mono text-[11px]">({secretFindingsCount})</span>
+                    <span className="font-mono text-[0.74rem]">({secretFindingsCount})</span>
                   )}
                 </button>
 
@@ -463,7 +492,7 @@ export const TopBar = memo(function TopBar({
 
           {openMenu === 'branch' && activeRepo && (
             <div className="absolute left-0 top-full mt-1.5 z-50 w-60 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs max-h-72 overflow-y-auto">
-              <div className="px-3 py-1.5 text-[11px] font-medium text-muted border-b border-subtle">
+              <div className="px-3 py-1.5 text-[0.74rem] font-medium text-muted border-b border-subtle">
                 Switch local branch
               </div>
               {localBranches.map((br) => (
@@ -538,7 +567,7 @@ export const TopBar = memo(function TopBar({
                   )}
                   <span>{isPullBusy ? 'Pulling...' : 'Pull'}</span>
                   {behind > 0 && (
-                    <span className="px-1 rounded bg-sky-500/15 font-mono text-[10.5px] text-cyan-300">
+                    <span className="px-1 rounded bg-sky-500/15 font-mono text-[0.72rem] text-cyan-300">
                       ↓{behind}
                     </span>
                   )}
@@ -555,7 +584,7 @@ export const TopBar = memo(function TopBar({
 
             {openMenu === 'pull' && (
               <div className="absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs">
-                <div className="px-3 py-1.5 text-[11px] font-medium text-muted border-b border-subtle">
+                <div className="px-3 py-1.5 text-[0.74rem] font-medium text-muted border-b border-subtle">
                   Pull strategy
                 </div>
                 {pullOptions.map((opt) => {
@@ -575,7 +604,7 @@ export const TopBar = memo(function TopBar({
                         <div className={`font-medium ${active ? 'text-cyan-300' : 'text-primary'}`}>
                           {opt.label}
                         </div>
-                        <div className="text-[11px] text-muted">{opt.desc}</div>
+                        <div className="text-[0.74rem] text-muted">{opt.desc}</div>
                       </div>
                       {active && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />}
                     </button>
@@ -610,7 +639,7 @@ export const TopBar = memo(function TopBar({
                   )}
                   <span>{isPushBusy ? 'Pushing...' : 'Push'}</span>
                   {ahead > 0 && (
-                    <span className="px-1 rounded bg-emerald-500/15 font-mono text-[10.5px] text-emerald-300">
+                    <span className="px-1 rounded bg-emerald-500/15 font-mono text-[0.72rem] text-emerald-300">
                       ↑{ahead}
                     </span>
                   )}
@@ -686,6 +715,66 @@ export const TopBar = memo(function TopBar({
             onClick={onPopStash}
             disabled={!activeRepo}
           />
+
+          {/* Split Terminal Launcher */}
+          <div className="relative flex items-center">
+            <button
+              type="button"
+              data-testid="topbar-terminal-btn"
+              disabled={!activeRepo}
+              onClick={() => onOpenTerminal()}
+              title={`Open Terminal in Repository (Ctrl+\`) · ${terminalShell}`}
+              className="h-7 px-2 rounded-l-md flex items-center gap-1.5 text-xs font-medium text-secondary hover:text-primary hover:bg-hover disabled:opacity-35 transition cursor-pointer"
+            >
+              <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Terminal</span>
+            </button>
+            <button
+              type="button"
+              data-testid="topbar-terminal-menu-btn"
+              disabled={!activeRepo}
+              onClick={() => setOpenMenu((m) => (m === 'terminal' ? null : 'terminal'))}
+              title="Choose terminal shell"
+              className="h-7 px-1 rounded-r-md text-muted hover:text-primary hover:bg-hover disabled:opacity-35 transition cursor-pointer"
+            >
+              <ChevronDown className="w-3 h-3" />
+            </button>
+
+            {openMenu === 'terminal' && (
+              <div className="absolute left-0 top-full mt-1.5 z-50 w-56 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs">
+                <div className="px-3 py-1.5 text-[0.74rem] font-medium text-muted border-b border-subtle">
+                  Open Terminal at Repo
+                </div>
+                {terminalOptions.map((opt) => {
+                  const active = opt.shell === terminalShell;
+                  return (
+                    <div key={opt.shell}>
+                      {opt.dividerBefore && <div className="my-1 border-t border-subtle" />}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onOpenTerminal(opt.shell);
+                        }}
+                        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-hover cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 text-primary">
+                          {opt.dividerBefore ? (
+                            <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
+                          ) : (
+                            <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                          )}
+                          <span>{opt.label}</span>
+                        </span>
+                        {active && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <LabeledActionBtn
             icon={<History className="w-3.5 h-3.5" />}
             label="Reflog"
@@ -734,7 +823,7 @@ export const TopBar = memo(function TopBar({
           >
             <Command className="w-3.5 h-3.5 text-muted" />
             <span className="hidden lg:inline">Command</span>
-            <kbd className="text-[10px] font-mono text-muted">⌘K</kbd>
+            <kbd className="text-[0.7rem] font-mono text-muted">⌘K</kbd>
           </button>
 
           <button
@@ -766,7 +855,7 @@ export const TopBar = memo(function TopBar({
             </button>
           </div>
           <div className="space-y-1">
-            <div className="text-[11px] text-muted truncate font-mono">{aliasEditor.repo.name}</div>
+            <div className="text-[0.74rem] text-muted truncate font-mono">{aliasEditor.repo.name}</div>
             <input
               autoFocus
               type="text"
@@ -789,7 +878,7 @@ export const TopBar = memo(function TopBar({
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-[11px] text-muted">Tab Color Tag</div>
+            <div className="text-[0.74rem] text-muted">Tab Color Tag</div>
             <div className="flex items-center gap-1.5 flex-wrap">
               {REPO_COLOR_SWATCHES.map((swatch) => (
                 <button
@@ -807,7 +896,7 @@ export const TopBar = memo(function TopBar({
               <button
                 type="button"
                 onClick={() => setAliasEditor({ ...aliasEditor, alias: '', color: null })}
-                className="ml-auto text-[11px] text-muted hover:text-primary cursor-pointer"
+                className="ml-auto text-[0.74rem] text-muted hover:text-primary cursor-pointer"
               >
                 Reset
               </button>

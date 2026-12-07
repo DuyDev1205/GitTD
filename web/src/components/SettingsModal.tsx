@@ -17,23 +17,27 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Terminal,
   Unlock,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type {
-  GitConfigResponse,
-  GitConfigScope,
-  GraphNodeStyle,
-  ProviderAccount,
-  PullMode,
-  RepoSummary,
-  RepoSwitchModifier,
-  SecurityStatusResponse,
-  ShortcutPrefs,
-  SshKeyItem,
-  ThemeName,
-  UpdateCheckResponse,
+import {
+  UI_SCALE_OPTIONS,
+  type GitConfigResponse,
+  type GitConfigScope,
+  type GraphNodeStyle,
+  type ProviderAccount,
+  type PullMode,
+  type RepoSummary,
+  type RepoSwitchModifier,
+  type SecurityStatusResponse,
+  type ShortcutPrefs,
+  type SshKeyItem,
+  type TerminalShell,
+  type ThemeName,
+  type UiScale,
+  type UpdateCheckResponse,
 } from '../types/api';
 import { ProviderConnectCards } from './ProviderConnectCards';
 
@@ -45,6 +49,11 @@ interface SettingsModalProps {
   onChangeTheme: (theme: ThemeName) => void;
   nodeStyle: GraphNodeStyle;
   onChangeNodeStyle: (style: GraphNodeStyle) => void;
+  uiScale: UiScale;
+  onChangeUiScale: (scale: UiScale) => void;
+  terminalShell: TerminalShell;
+  onChangeTerminalShell: (shell: TerminalShell) => void;
+  osName?: string;
   pullMode: PullMode;
   onChangePullMode: (mode: PullMode) => void;
   defaultCloneDir: string;
@@ -110,6 +119,11 @@ export function SettingsModal({
   onChangeTheme,
   nodeStyle,
   onChangeNodeStyle,
+  uiScale,
+  onChangeUiScale,
+  terminalShell,
+  onChangeTerminalShell,
+  osName,
   pullMode,
   onChangePullMode,
   defaultCloneDir,
@@ -137,6 +151,10 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const isMacOs =
+    (osName ?? '').toLowerCase().includes('darwin') ||
+    (osName ?? '').toLowerCase().includes('mac') ||
+    (typeof navigator !== 'undefined' && navigator.platform.toLowerCase().includes('mac'));
 
   // --- Git Config State ---
   const [configScope, setConfigScope] = useState<GitConfigScope>(activeRepo ? 'local' : 'global');
@@ -430,6 +448,85 @@ export function SettingsModal({
                         >
                           <div className="text-xs font-semibold">{title}</div>
                           <div className="text-[10.5px] text-muted mt-0.5 leading-snug">{desc}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Interface Scale */}
+                <div className="pt-4 border-t border-subtle space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-primary">Interface Scale</h3>
+                      <p className="text-xs text-muted mt-0.5">
+                        Adjust typography, spacing, and commit graph row scale (<span className="font-mono">Ctrl+= / - / 0</span>).
+                      </p>
+                    </div>
+                    <span className="text-xs font-mono text-cyan-300 px-2 py-0.5 rounded bg-panel border border-subtle">
+                      {Math.round(uiScale * 100)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {UI_SCALE_OPTIONS.map((opt) => {
+                      const active = Math.abs(uiScale - opt) < 0.001;
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => onChangeUiScale(opt)}
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-medium transition cursor-pointer ${
+                            active
+                              ? 'bg-card border-cyan-500/60 text-cyan-300'
+                              : 'bg-panel border-subtle text-secondary hover:border-strong hover:text-primary'
+                          }`}
+                        >
+                          {Math.round(opt * 100)}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Default Terminal */}
+                <div className="pt-4 border-t border-subtle space-y-2.5">
+                  <div>
+                    <h3 className="text-sm font-semibold text-primary flex items-center gap-1.5">
+                      <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                      Default Terminal
+                    </h3>
+                    <p className="text-xs text-muted mt-0.5">
+                      Shell launched at the active repository folder when pressing <span className="font-mono">Ctrl+`</span> or clicking Terminal.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {(isMacOs
+                      ? ([
+                          ['auto', 'Auto'],
+                          ['terminal', 'Terminal.app'],
+                          ['iterm', 'iTerm2'],
+                        ] as Array<[TerminalShell, string]>)
+                      : ([
+                          ['auto', 'Auto'],
+                          ['wt', 'Windows Terminal'],
+                          ['powershell', 'PowerShell'],
+                          ['git-bash', 'Git Bash'],
+                          ['cmd', 'Command Prompt'],
+                        ] as Array<[TerminalShell, string]>)
+                    ).map(([id, label]) => {
+                      const active = terminalShell === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => onChangeTerminalShell(id)}
+                          className={`px-2.5 py-2 rounded-lg border text-xs font-medium text-center transition cursor-pointer ${
+                            active
+                              ? 'bg-card border-emerald-500/55 text-emerald-300'
+                              : 'bg-panel border-subtle text-secondary hover:border-strong hover:text-primary'
+                          }`}
+                        >
+                          {label}
                         </button>
                       );
                     })}
@@ -1024,12 +1121,14 @@ export function SettingsModal({
                       [`${activeModLabel} + 1..9`, 'Switch directly to Repository Tab 1–9'],
                       ['Ctrl + , / ⌘,', 'Open Settings, Git Config & Shortcuts'],
                       ['Ctrl + K / ⌘K', 'Open Command Palette'],
+                      ['Ctrl + `', 'Open Terminal in Active Repository'],
+                      ['Ctrl + = / - / 0', 'Zoom Interface Scale In / Out / Reset'],
                       ['Ctrl + B', 'Toggle Left Refs Sidebar'],
                       ['Ctrl + J', 'Toggle Right Commit / WIP Inspector'],
                       ['Ctrl + Z', 'Undo last Git action'],
                       ['Ctrl + Shift + Z', 'Redo last Git action'],
                       ['?', 'Show Shortcuts Cheatsheet'],
-                      ['Esc', 'Close active modal or popover'],
+                      ['Esc', 'Close active modal or inline Diff view'],
                     ].map(([keys, desc]) => (
                       <div
                         key={keys}

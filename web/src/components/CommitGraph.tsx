@@ -44,9 +44,9 @@ export const DEFAULT_GRAPH_PREFS: GraphPrefs = {
 };
 
 const DENSITY_HEIGHT: Record<GraphPrefs['density'], number> = {
-  compact: 34,
-  standard: 40,
-  relaxed: 46,
+  compact: 36,
+  standard: 42,
+  relaxed: 48,
 };
 
 interface CommitGraphProps {
@@ -56,6 +56,7 @@ interface CommitGraphProps {
   inspectorMode: 'wip' | 'commit';
   search: string;
   branchFilter: string | null;
+  uiScale?: number;
   prefs?: GraphPrefs;
   onChangePrefs?: (updater: GraphPrefs | ((prev: GraphPrefs) => GraphPrefs)) => void;
   onSearchChange: (val: string) => void;
@@ -103,6 +104,7 @@ export const CommitGraph = memo(function CommitGraph({
   inspectorMode,
   search,
   branchFilter,
+  uiScale = 1,
   prefs: controlledPrefs,
   onChangePrefs,
   onSearchChange,
@@ -195,7 +197,7 @@ export const CommitGraph = memo(function CommitGraph({
   const laneWidth = nodeStyle === 'dots' ? 17 : 24;
   const graphPadX = nodeStyle === 'dots' ? 16 : 20;
 
-  const rowHeight = DENSITY_HEIGHT[prefs.density];
+  const rowHeight = Math.round(DENSITY_HEIGHT[prefs.density] * (uiScale || 1));
   const nodes = graph?.nodes ?? [];
   const wipCount =
     (status?.staged.length ?? 0) +
@@ -379,7 +381,7 @@ export const CommitGraph = memo(function CommitGraph({
               type="button"
               onClick={onToggleFocusBranch}
               title="Toggle focusing only the active branch"
-              className={`h-7 px-2 rounded-md border text-[11px] font-medium flex items-center gap-1 shrink-0 transition cursor-pointer ${
+              className={`h-7 px-2 rounded-md border text-[0.74rem] font-medium flex items-center gap-1 shrink-0 transition cursor-pointer ${
                 isBranchFocused
                   ? 'bg-selected border-strong text-cyan-300'
                   : 'bg-panel border-subtle text-secondary hover:text-primary hover:border-strong'
@@ -391,7 +393,7 @@ export const CommitGraph = memo(function CommitGraph({
           )}
 
           {branchFilter && !isBranchFocused && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/12 text-[11px] font-mono text-cyan-300">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/12 text-[0.74rem] font-mono text-cyan-300">
               <GitBranch className="w-3 h-3" />
               {branchFilter}
               <button type="button" onClick={onClearBranchFilter} className="hover:text-primary cursor-pointer">
@@ -401,7 +403,7 @@ export const CommitGraph = memo(function CommitGraph({
           )}
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] text-muted shrink-0 relative" ref={popoverRef}>
+        <div className="flex items-center gap-2 text-[0.74rem] text-muted shrink-0 relative" ref={popoverRef}>
           {graph?.is_detached && (
             <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 font-medium">
               Detached HEAD
@@ -435,14 +437,14 @@ export const CommitGraph = memo(function CommitGraph({
                 <button
                   type="button"
                   onClick={() => updatePrefs(DEFAULT_GRAPH_PREFS)}
-                  className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
+                  className="text-[0.74rem] text-cyan-300 hover:underline cursor-pointer"
                 >
                   Reset
                 </button>
               </div>
 
               <div className="space-y-1.5">
-                <div className="text-[10.5px] font-medium text-muted uppercase tracking-wider">
+                <div className="text-[0.72rem] font-medium text-muted uppercase tracking-wider">
                   Visible Columns
                 </div>
                 <ToggleRow
@@ -456,7 +458,7 @@ export const CommitGraph = memo(function CommitGraph({
                   onChange={(v) => updatePrefs((p) => ({ ...p, showRefs: v }))}
                 />
                 {prefs.showRefs && (
-                  <div className="flex items-center justify-between pl-4 py-0.5 text-[11px] text-secondary">
+                  <div className="flex items-center justify-between pl-4 py-0.5 text-[0.74rem] text-secondary">
                     <span>Ref Placement</span>
                     <div className="flex rounded bg-input border border-subtle p-0.5">
                       {(['inline', 'column'] as const).map((mode) => (
@@ -487,7 +489,7 @@ export const CommitGraph = memo(function CommitGraph({
                   onChange={(v) => updatePrefs((p) => ({ ...p, showDate: v }))}
                 />
                 {prefs.showDate && (
-                  <div className="flex items-center justify-between pl-4 py-0.5 text-[11px] text-secondary">
+                  <div className="flex items-center justify-between pl-4 py-0.5 text-[0.74rem] text-secondary">
                     <span>Date Style</span>
                     <div className="flex rounded bg-input border border-subtle p-0.5">
                       {(['relative', 'absolute'] as const).map((fmt) => (
@@ -520,7 +522,7 @@ export const CommitGraph = memo(function CommitGraph({
               </div>
 
               <div className="space-y-1.5 pt-2 border-t border-subtle">
-                <div className="text-[10.5px] font-medium text-muted uppercase tracking-wider">
+                <div className="text-[0.72rem] font-medium text-muted uppercase tracking-wider">
                   Graph Motion &amp; Style
                 </div>
                 <ToggleRow
@@ -528,7 +530,7 @@ export const CommitGraph = memo(function CommitGraph({
                   checked={prefs.animations}
                   onChange={(v) => updatePrefs((p) => ({ ...p, animations: v }))}
                 />
-                <div className="flex items-center justify-between py-0.5 text-[11px] text-secondary">
+                <div className="flex items-center justify-between py-0.5 text-[0.74rem] text-secondary">
                   <span>Graph Nodes</span>
                   <div className="flex rounded bg-input border border-subtle p-0.5">
                     {(
@@ -560,7 +562,7 @@ export const CommitGraph = memo(function CommitGraph({
                     ))}
                   </div>
                 </div>
-                <div className="flex items-center justify-between py-0.5 text-[11px] text-secondary">
+                <div className="flex items-center justify-between py-0.5 text-[0.74rem] text-secondary">
                   <span>Row Density</span>
                   <div className="flex rounded bg-input border border-subtle p-0.5">
                     {(['compact', 'standard', 'relaxed'] as const).map((d) => (
@@ -586,7 +588,7 @@ export const CommitGraph = memo(function CommitGraph({
       </div>
 
       {/* Column Headers */}
-      <div className="h-7 px-4 border-b border-subtle flex items-center text-[11px] font-medium text-muted select-none shrink-0">
+      <div className="h-7 px-4 border-b border-subtle flex items-center text-[0.74rem] font-medium text-muted select-none shrink-0">
         {useDedicatedRefCol && (
           <div style={{ width: REF_COL_WIDTH }} className="shrink-0 pr-2">
             Branch / Tag
@@ -824,17 +826,17 @@ export const CommitGraph = memo(function CommitGraph({
               >
                 {useDedicatedRefCol && (
                   <div style={{ width: REF_COL_WIDTH }} className="shrink-0 pr-2 flex justify-end">
-                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[11px] font-mono font-medium">
+                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[0.74rem] font-mono font-medium">
                       WIP
                     </span>
                   </div>
                 )}
                 {prefs.showGraph && <div style={{ width: svgWidth }} className="shrink-0" />}
                 <div className="flex-1 min-w-0 px-2 flex items-center gap-2">
-                  <span className="text-[13px] font-medium text-amber-300 truncate">
+                  <span className="text-[0.86rem] font-medium text-amber-300 truncate">
                     Working Tree Changes
                   </span>
-                  <div className="flex items-center gap-1.5 text-[11px] font-mono shrink-0">
+                  <div className="flex items-center gap-1.5 text-[0.74rem] font-mono shrink-0">
                     {(status?.conflicted.length ?? 0) > 0 && (
                       <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-300">
                         {status!.conflicted.length} conflict
@@ -858,7 +860,7 @@ export const CommitGraph = memo(function CommitGraph({
                   </div>
                 </div>
                 {prefs.showSha && (
-                  <div className="w-16 text-right pl-2 font-mono text-[11px] text-amber-300">
+                  <div className="w-16 text-right pl-2 font-mono text-[0.74rem] text-amber-300">
                     index
                   </div>
                 )}
@@ -920,8 +922,8 @@ export const CommitGraph = memo(function CommitGraph({
           onClick={(e) => e.stopPropagation()}
         >
           <div className="px-3 py-1.5 border-b border-subtle flex items-center justify-between">
-            <span className="font-mono text-[11px] text-cyan-400">{contextMenu.node.short_sha}</span>
-            <span className="text-[10px] text-muted truncate max-w-[120px]">{contextMenu.node.author_name}</span>
+            <span className="font-mono text-[0.74rem] text-cyan-400">{contextMenu.node.short_sha}</span>
+            <span className="text-[0.7rem] text-muted truncate max-w-[120px]">{contextMenu.node.author_name}</span>
           </div>
           <ContextItem
             icon={<GitCommitHorizontal className="w-3.5 h-3.5 text-emerald-400" />}
@@ -1002,7 +1004,7 @@ export const CommitGraph = memo(function CommitGraph({
             }}
           />
           <div className="my-1 border-t border-subtle" />
-          <div className="px-3 py-1 text-[10px] font-medium text-muted">Reset HEAD to Here</div>
+          <div className="px-3 py-1 text-[0.7rem] font-medium text-muted">Reset HEAD to Here</div>
           <div className="px-2 pb-1 grid grid-cols-3 gap-1">
             {(['soft', 'mixed', 'hard'] as const).map((resetMode) => (
               <button
@@ -1012,7 +1014,7 @@ export const CommitGraph = memo(function CommitGraph({
                   onReset(contextMenu.node.sha, resetMode);
                   setContextMenu(null);
                 }}
-                className={`px-1.5 py-1 rounded text-[11px] font-medium cursor-pointer capitalize ${
+                className={`px-1.5 py-1 rounded text-[0.74rem] font-medium cursor-pointer capitalize ${
                   resetMode === 'hard'
                     ? 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
                     : 'bg-panel text-secondary hover:text-primary hover:bg-hover'
@@ -1371,7 +1373,7 @@ const CommitRow = memo(function CommitRow({
             />
           ))}
           {node.refs.length > 2 && (
-            <span className="text-[10px] font-mono text-muted">
+            <span className="text-[0.7rem] font-mono text-muted">
               +{node.refs.length - 2}
             </span>
           )}
@@ -1382,7 +1384,7 @@ const CommitRow = memo(function CommitRow({
 
       {/* Commit Message + Optional Inline Refs + GPG/CI */}
       <div className="flex-1 min-w-0 px-2 flex items-center gap-2">
-        <span className="text-[13px] font-[450] text-primary truncate">
+        <span className="text-[0.86rem] font-[450] text-primary truncate">
           {node.summary}
         </span>
 
@@ -1396,7 +1398,7 @@ const CommitRow = memo(function CommitRow({
               />
             ))}
             {node.refs.length > 3 && (
-              <span className="text-[10px] font-mono text-muted">
+              <span className="text-[0.7rem] font-mono text-muted">
                 +{node.refs.length - 3}
               </span>
             )}
@@ -1451,7 +1453,7 @@ const CommitRow = memo(function CommitRow({
         <div
           className={`${
             dateFormat === 'absolute' ? 'w-24' : 'w-14'
-          } text-right px-2 text-[11px] text-muted hidden sm:block shrink-0 font-mono`}
+          } text-right px-2 text-[0.74rem] text-muted hidden sm:block shrink-0 font-mono`}
         >
           {dateFormat === 'absolute'
             ? formatAbsoluteShort(node.author_date)
@@ -1461,7 +1463,7 @@ const CommitRow = memo(function CommitRow({
 
       {/* SHA */}
       {showSha && (
-        <div className="w-16 text-right pl-2 font-mono text-[11px] text-muted shrink-0">
+        <div className="w-16 text-right pl-2 font-mono text-[0.74rem] text-muted shrink-0">
           {node.short_sha}
         </div>
       )}
@@ -1542,7 +1544,7 @@ function InlineRefBadge({ badge, railColor: color }: { badge: RefBadge; railColo
     return (
       <span
         title={badge.name}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium font-mono bg-amber-500/12 text-amber-300 max-w-[110px] truncate"
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono bg-amber-500/12 text-amber-300 max-w-[110px] truncate"
       >
         <Tag className="w-2.5 h-2.5 shrink-0" />
         <span className="truncate">{badge.name}</span>
@@ -1553,7 +1555,7 @@ function InlineRefBadge({ badge, railColor: color }: { badge: RefBadge; railColo
     return (
       <span
         title={badge.name}
-        className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium font-mono bg-sky-500/12 text-cyan-300 max-w-[130px] truncate"
+        className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono bg-sky-500/12 text-cyan-300 max-w-[130px] truncate"
       >
         {badge.name}
       </span>
@@ -1563,7 +1565,7 @@ function InlineRefBadge({ badge, railColor: color }: { badge: RefBadge; railColo
     return (
       <span
         title={badge.name}
-        className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium font-mono bg-violet-500/12 text-violet-300 max-w-[110px] truncate"
+        className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono bg-violet-500/12 text-violet-300 max-w-[110px] truncate"
       >
         {badge.name}
       </span>
@@ -1581,7 +1583,7 @@ function InlineRefBadge({ badge, railColor: color }: { badge: RefBadge; railColo
               color,
             } as React.CSSProperties)
       }
-      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium font-mono max-w-[135px] truncate ${
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono max-w-[135px] truncate ${
         badge.is_head ? 'bg-emerald-500/15 text-emerald-300' : 'ref-pill-local'
       }`}
     >

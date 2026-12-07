@@ -23,6 +23,7 @@ import type {
   HealthResponse,
   ImportLocalProviderResponse,
   IssueItem,
+  OpenTerminalResponse,
   PickFolderResponse,
   PkceStart,
   ProviderAccount,
@@ -44,6 +45,7 @@ import type {
   SecurityStatusResponse,
   SshKeyItem,
   StatusResponse,
+  TerminalShell,
   UpdateApplyResponse,
   UpdateCheckResponse,
 } from '../types/api';
@@ -299,6 +301,13 @@ class GitTdApiClient {
     return this.request<Record<string, unknown>>('/api/v1/ui/prefs', {
       method: 'POST',
       body: JSON.stringify(patch),
+    });
+  }
+
+  async openTerminal(path: string, shell?: TerminalShell): Promise<OpenTerminalResponse> {
+    return this.request<OpenTerminalResponse>('/api/v1/system/open-terminal', {
+      method: 'POST',
+      body: JSON.stringify({ path, shell }),
     });
   }
 
