@@ -593,6 +593,9 @@ export type TerminalShell =
   | 'cmd'
   | 'terminal'
   | 'iterm'
+  | 'zsh'
+  | 'bash'
+  | 'sh'
   | 'explorer'
   | 'finder'
   | 'folder';
@@ -601,6 +604,14 @@ export interface OpenTerminalResponse {
   ok: boolean;
   shell: string;
   path: string;
+}
+
+export interface TerminalSessionInfo {
+  session_id: string;
+  title: string;
+  shell: string;
+  cwd: string;
+  ticket: string;
 }
 
 export const UI_SCALE_OPTIONS = [0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.25] as const;

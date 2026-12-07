@@ -11,7 +11,7 @@ use url::Url;
 use crate::error::ApiError;
 use crate::state::AppState;
 
-const CSP_VALUE: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ipc: http://ipc.localhost https://api.github.com https://github.com https://gitlab.com https://api.bitbucket.org; object-src 'none'; frame-ancestors 'none'";
+const CSP_VALUE: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* ipc: http://ipc.localhost https://api.github.com https://github.com https://gitlab.com https://api.bitbucket.org; object-src 'none'; frame-ancestors 'none'";
 
 pub async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
     let mut resp = next.run(req).await;
@@ -72,11 +72,13 @@ pub async fn loopback_and_auth_middleware(
         }
     }
 
-    // 3. Bearer token verification for API routes (excluding /health and /auth/bootstrap)
+    // 3. Bearer token verification for API routes (excluding /health, /auth/bootstrap, and
+    // /terminal/ws which validates & consumes a single-use 256-bit CSPRNG ticket in its handler)
     let path = req.uri().path();
     if path.starts_with("/api/")
         && path != "/api/v1/health"
         && path != "/api/v1/auth/bootstrap"
+        && path != "/api/v1/terminal/ws"
     {
         let auth_header = req
             .headers()

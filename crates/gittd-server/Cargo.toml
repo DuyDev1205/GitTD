@@ -1,11 +1,11 @@
 [package]
 name = "gittd-server"
-version = "0.5.14"
+version = "0.5.15"
 edition = "2021"
 description = "Pure-Rust Axum REST server, embedded Web UI, and desktop launcher for Git TD"
 
 [dependencies]
-axum = "0.7"
+axum = { version = "0.7", features = ["ws"] }
 chrono = { version = "0.4", default-features = false, features = ["now", "serde", "std"] }
 clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "derive"] }
 gittd-core = { path = "../gittd-core" }
@@ -21,6 +21,9 @@ serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "fs"] }
 url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

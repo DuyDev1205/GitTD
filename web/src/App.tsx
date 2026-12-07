@@ -36,6 +36,7 @@ import { CompareModal, FileHistoryModal, ShortcutsModal } from './components/Pro
 import { RightInspector } from './components/RightInspector';
 import { SecurityCenter } from './components/SecurityCenter';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
+import { TerminalPanel, type IntegratedTerminalTab } from './components/TerminalPanel';
 import { TopBar } from './components/TopBar';
 import { UpdateModal } from './components/UpdateModal';
 import { WelcomeScreen } from './components/WelcomeScreen';
@@ -91,6 +92,9 @@ const TERMINAL_SHELLS: TerminalShell[] = [
   'cmd',
   'terminal',
   'iterm',
+  'zsh',
+  'bash',
+  'sh',
   'explorer',
   'finder',
   'folder',
@@ -167,6 +171,13 @@ export function App() {
   });
   const [showZoomPopover, setShowZoomPopover] = useState(false);
   const zoomPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalTabs, setTerminalTabs] = useState<IntegratedTerminalTab[]>([]);
+  const [activeTerminalTabByRepo, setActiveTerminalTabByRepo] = useState<Record<string, string>>({});
+  const terminalOpenRef = useRef(terminalOpen);
+  terminalOpenRef.current = terminalOpen;
+  const terminalTabsRef = useRef(terminalTabs);
+  terminalTabsRef.current = terminalTabs;
 
   // Resizable Pane Widths & Visibility
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -400,6 +411,81 @@ export function App() {
     [notify],
   );
 
+  const handleCreateTerminalTab = useCallback(
+    async (shellOverride?: TerminalShell) => {
+      const repo = activeRepoRef.current;
+      if (!repo) return;
+      setTerminalOpen(true);
+      try {
+        const sess = await api.createTerminalSession(
+          repo,
+          shellOverride ?? terminalShellRef.current,
+        );
+        const tab: IntegratedTerminalTab = {
+          sessionId: sess.session_id,
+          repoPath: repo,
+          title: sess.title,
+          shell: sess.shell,
+          ticket: sess.ticket,
+        };
+        setTerminalTabs((prev) => [...prev, tab]);
+        setActiveTerminalTabByRepo((prev) => ({ ...prev, [repo]: sess.session_id }));
+      } catch (e) {
+        notify('error', e instanceof Error ? e.message : 'Failed to start integrated terminal');
+      }
+    },
+    [notify],
+  );
+
+  const handleToggleIntegratedTerminal = useCallback(async () => {
+    const repo = activeRepoRef.current;
+    if (!repo) return;
+    if (terminalOpenRef.current) {
+      setTerminalOpen(false);
+      return;
+    }
+    setTerminalOpen(true);
+    const hasRepoTab = terminalTabsRef.current.some((t) => t.repoPath === repo);
+    if (!hasRepoTab) {
+      await handleCreateTerminalTab();
+    }
+  }, [handleCreateTerminalTab]);
+
+  const handleCloseTerminalTab = useCallback(async (sessionId: string) => {
+    const closing = terminalTabsRef.current.find((t) => t.sessionId === sessionId);
+    const remaining = terminalTabsRef.current.filter((t) => t.sessionId !== sessionId);
+    setTerminalTabs(remaining);
+    if (closing) {
+      const nextForRepo = remaining.find((t) => t.repoPath === closing.repoPath);
+      setActiveTerminalTabByRepo((prev) => {
+        const copy = { ...prev };
+        if (nextForRepo) copy[closing.repoPath] = nextForRepo.sessionId;
+        else delete copy[closing.repoPath];
+        return copy;
+      });
+      if (!nextForRepo && closing.repoPath === activeRepoRef.current) {
+        setTerminalOpen(false);
+      }
+    }
+    await api.closeTerminalSession(sessionId).catch(() => {});
+  }, []);
+
+  const handleCloseAllTerminalsForRepo = useCallback(async (targetRepo?: string) => {
+    const repo = targetRepo ?? activeRepoRef.current;
+    if (!repo) return;
+    const toClose = terminalTabsRef.current.filter((t) => t.repoPath === repo);
+    setTerminalTabs((prev) => prev.filter((t) => t.repoPath !== repo));
+    setActiveTerminalTabByRepo((prev) => {
+      const copy = { ...prev };
+      delete copy[repo];
+      return copy;
+    });
+    if (repo === activeRepoRef.current) {
+      setTerminalOpen(false);
+    }
+    await Promise.all(toClose.map((t) => api.closeTerminalSession(t.sessionId).catch(() => {})));
+  }, []);
+
   // Drag resize handlers
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -477,7 +563,7 @@ export function App() {
         setSettingsTab((curr) => (curr ? null : 'general'));
       } else if ((e.ctrlKey || e.metaKey) && (e.code === 'Backquote' || e.key === '`') && activeRepo) {
         e.preventDefault();
-        void handleOpenTerminal();
+        void handleToggleIntegratedTerminal();
       } else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+') && !e.altKey) {
         e.preventDefault();
         stepUiScale(1);
@@ -536,7 +622,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeRepo, handleOpenTerminal, notify, stepUiScale]);
+  }, [activeRepo, handleToggleIntegratedTerminal, notify, stepUiScale]);
 
   const clearRepoViewState = useCallback(() => {
     setSelectedSha(null);
@@ -855,7 +941,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.14'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.15'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -889,6 +975,9 @@ export function App() {
         if (serverPrefs && typeof serverPrefs === 'object') {
           if (serverPrefs.diffLayout === 'split' || serverPrefs.diffLayout === 'unified') {
             localStorage.setItem('gittd_diff_layout', serverPrefs.diffLayout);
+          }
+          if (typeof serverPrefs.diffWrap === 'boolean') {
+            localStorage.setItem('gittd_diff_wrap', String(serverPrefs.diffWrap));
           }
           if (serverPrefs.inspectorFileView === 'tree' || serverPrefs.inspectorFileView === 'path') {
             localStorage.setItem('gittd_inspector_file_view', serverPrefs.inspectorFileView);
@@ -1172,6 +1261,7 @@ export function App() {
     async (path: string) => {
       repoCacheRef.current.delete(path);
       evictRepoDerivedCaches(path, { includeCommits: true });
+      void handleCloseAllTerminalsForRepo(path);
       try {
         const r = await api.closeRepo(path);
         setRepos(r.recent);
@@ -1217,7 +1307,7 @@ export function App() {
         notify('error', e instanceof Error ? e.message : 'Failed to close tab');
       }
     },
-    [clearRepoViewState, evictRepoDerivedCaches, notify, refreshRepoData],
+    [clearRepoViewState, evictRepoDerivedCaches, handleCloseAllTerminalsForRepo, notify, refreshRepoData],
   );
 
   const handleSelectRepo = useCallback(
@@ -1617,13 +1707,21 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.14');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.15');
 
   const commandList: CommandItem[] = useMemo(
     () => [
       {
         id: 'terminal',
-        label: 'Open Terminal in Repository (Ctrl+`)',
+        label: 'Toggle Integrated Terminal (Ctrl+`)',
+        category: 'Repository',
+        run: () => {
+          void handleToggleIntegratedTerminal();
+        },
+      },
+      {
+        id: 'external-terminal',
+        label: 'Open External Terminal Window',
         category: 'Repository',
         run: () => {
           void handleOpenTerminal();
@@ -1865,6 +1963,9 @@ export function App() {
         onCycleTheme={cycleTheme}
         terminalShell={terminalShell}
         osName={health?.os}
+        isIntegratedTerminalOpen={terminalOpen}
+        onToggleIntegratedTerminal={() => void handleToggleIntegratedTerminal()}
+        onNewIntegratedTerminal={(sh) => void handleCreateTerminalTab(sh)}
         onOpenTerminal={handleOpenTerminal}
       />
 
@@ -1940,69 +2041,90 @@ export function App() {
               </>
             )}
 
-            {diffTarget && activeRepo ? (
-              <DiffViewer
-                inline
-                repo={activeRepo}
-                target={diffTarget}
-                onClose={() => setDiffTarget(null)}
-                onStagePatch={async (patch, unstage) => {
-                  if (unstage) await api.unstage(activeRepo, { patch });
-                  else await api.stage(activeRepo, { patch });
-                  evictRepoDerivedCaches(activeRepo);
-                  await refreshRepoData(activeRepo);
-                }}
-                onStageFile={async (path) => {
-                  await api.stage(activeRepo, { paths: [path] });
-                  evictRepoDerivedCaches(activeRepo);
-                  await refreshRepoData(activeRepo);
-                  setDiffTarget((prev) => (prev ? { ...prev, staged: true } : prev));
-                }}
-                onUnstageFile={async (path) => {
-                  await api.unstage(activeRepo, { paths: [path] });
-                  evictRepoDerivedCaches(activeRepo);
-                  await refreshRepoData(activeRepo);
-                  setDiffTarget((prev) => (prev ? { ...prev, staged: false } : prev));
-                }}
-                onDiscardFile={async (path) => {
-                  await api.discard(activeRepo, { paths: [path], include_untracked: true });
-                  evictRepoDerivedCaches(activeRepo);
-                  await refreshRepoData(activeRepo);
-                  setDiffTarget(null);
-                  notify('success', `Discarded changes in ${path}`);
-                }}
-                onOpenFileHistory={setFileHistoryPath}
+            <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                {diffTarget && activeRepo ? (
+                  <DiffViewer
+                    inline
+                    repo={activeRepo}
+                    target={diffTarget}
+                    onClose={() => setDiffTarget(null)}
+                    onStagePatch={async (patch, unstage) => {
+                      if (unstage) await api.unstage(activeRepo, { patch });
+                      else await api.stage(activeRepo, { patch });
+                      evictRepoDerivedCaches(activeRepo);
+                      await refreshRepoData(activeRepo);
+                    }}
+                    onStageFile={async (path) => {
+                      await api.stage(activeRepo, { paths: [path] });
+                      evictRepoDerivedCaches(activeRepo);
+                      await refreshRepoData(activeRepo);
+                      setDiffTarget((prev) => (prev ? { ...prev, staged: true } : prev));
+                    }}
+                    onUnstageFile={async (path) => {
+                      await api.unstage(activeRepo, { paths: [path] });
+                      evictRepoDerivedCaches(activeRepo);
+                      await refreshRepoData(activeRepo);
+                      setDiffTarget((prev) => (prev ? { ...prev, staged: false } : prev));
+                    }}
+                    onDiscardFile={async (path) => {
+                      await api.discard(activeRepo, { paths: [path], include_untracked: true });
+                      evictRepoDerivedCaches(activeRepo);
+                      await refreshRepoData(activeRepo);
+                      setDiffTarget(null);
+                      notify('success', `Discarded changes in ${path}`);
+                    }}
+                    onOpenFileHistory={setFileHistoryPath}
+                  />
+                ) : (
+                  <CommitGraph
+                    graph={graph}
+                    status={status}
+                    selectedSha={selectedSha}
+                    inspectorMode={inspectorMode}
+                    search={search}
+                    branchFilter={branchFilter}
+                    uiScale={uiScale}
+                    prefs={graphPrefs}
+                    onChangePrefs={handleChangeGraphPrefs}
+                    onSearchChange={setSearch}
+                    onClearBranchFilter={handleClearBranchFilter}
+                    onToggleFocusBranch={handleToggleFocusBranch}
+                    onSelectWip={handleSelectWip}
+                    onSelectCommit={handleSelectCommit}
+                    onPrefetchCommit={prefetchCommitDetail}
+                    onLoadMore={handleLoadMoreGraph}
+                    onCheckout={handleCheckout}
+                    onCreateBranchAt={handleCreateBranchAt}
+                    onCreateTagAt={handleCreateTagAt}
+                    onMergeRef={handleMergeBranch}
+                    onRebaseOnto={handleRebaseOnto}
+                    onCherryPick={handleCherryPick}
+                    onRevert={handleRevert}
+                    onReset={handleReset}
+                    onCompareRevisions={handleCompareRevisions}
+                    onCopySha={handleCopySha}
+                  />
+                )}
+              </div>
+
+              <TerminalPanel
+                isOpen={terminalOpen}
+                repoPath={activeRepo}
+                tabs={terminalTabs}
+                activeTabId={activeTerminalTabByRepo[activeRepo] ?? null}
+                theme={theme}
+                osName={health?.os}
+                onSelectTab={(sid) =>
+                  setActiveTerminalTabByRepo((prev) => ({ ...prev, [activeRepo]: sid }))
+                }
+                onCreateTab={handleCreateTerminalTab}
+                onCloseTab={handleCloseTerminalTab}
+                onMinimize={() => setTerminalOpen(false)}
+                onCloseAllForRepo={() => handleCloseAllTerminalsForRepo(activeRepo)}
+                onOpenExternal={(sh) => void handleOpenTerminal(sh)}
               />
-            ) : (
-              <CommitGraph
-                graph={graph}
-                status={status}
-                selectedSha={selectedSha}
-                inspectorMode={inspectorMode}
-                search={search}
-                branchFilter={branchFilter}
-                uiScale={uiScale}
-                prefs={graphPrefs}
-                onChangePrefs={handleChangeGraphPrefs}
-                onSearchChange={setSearch}
-                onClearBranchFilter={handleClearBranchFilter}
-                onToggleFocusBranch={handleToggleFocusBranch}
-                onSelectWip={handleSelectWip}
-                onSelectCommit={handleSelectCommit}
-                onPrefetchCommit={prefetchCommitDetail}
-                onLoadMore={handleLoadMoreGraph}
-                onCheckout={handleCheckout}
-                onCreateBranchAt={handleCreateBranchAt}
-                onCreateTagAt={handleCreateTagAt}
-                onMergeRef={handleMergeBranch}
-                onRebaseOnto={handleRebaseOnto}
-                onCherryPick={handleCherryPick}
-                onRevert={handleRevert}
-                onReset={handleReset}
-                onCompareRevisions={handleCompareRevisions}
-                onCopySha={handleCopySha}
-              />
-            )}
+            </div>
 
             {showInspector && (
               <>
@@ -2051,9 +2173,11 @@ export function App() {
             <button
               type="button"
               data-testid="footer-terminal-btn"
-              onClick={() => void handleOpenTerminal()}
-              title="Open Terminal in Repository (Ctrl+`)"
-              className="p-0.5 rounded hover:bg-hover text-emerald-400 hover:text-emerald-300 cursor-pointer shrink-0"
+              onClick={() => void handleToggleIntegratedTerminal()}
+              title="Toggle Integrated Terminal (Ctrl+`)"
+              className={`p-0.5 rounded hover:bg-hover cursor-pointer shrink-0 ${
+                terminalOpen ? 'bg-emerald-500/15 text-emerald-300' : 'text-emerald-400 hover:text-emerald-300'
+              }`}
             >
               <Terminal className="w-3.5 h-3.5" />
             </button>

@@ -1505,3 +1505,138 @@ async fn open_terminal_requires_auth_and_validates_dir_and_shell() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn integrated_terminal_sessions_and_ws_security_guards() {
+    let (app, token, tmp) = setup_test_app().await;
+    let work_dir = tmp.path().join("pty-work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let missing_dir = tmp.path().join("missing-dir");
+
+    #[cfg(windows)]
+    let test_shell = "cmd";
+    #[cfg(unix)]
+    let test_shell = "sh";
+
+    // 1. Unauthenticated POST /api/v1/terminal/sessions -> 401
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/terminal/sessions")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "path": work_dir.to_string_lossy(), "shell": test_shell }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Invalid dir / invalid shell -> 400
+    for payload in [
+        json!({ "path": missing_dir.to_string_lossy(), "shell": test_shell }),
+        json!({ "path": work_dir.to_string_lossy(), "shell": "explorer" }),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/terminal/sessions")
+                    .header(header::HOST, "127.0.0.1:3141")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    // 3. Valid POST -> 200 creates live PTY + single-use ticket
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/terminal/sessions")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "path": work_dir.to_string_lossy(),
+                        "shell": test_shell,
+                        "cols": 100,
+                        "rows": 28
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let created = read_json(resp).await;
+    let session_id = created["session_id"].as_str().unwrap().to_string();
+    let ticket = created["ticket"].as_str().unwrap().to_string();
+    assert!(!session_id.is_empty());
+    assert_eq!(ticket.len(), 64);
+
+    // 4. GET /api/v1/terminal/ws with evil Origin -> 403
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/terminal/ws?session_id={session_id}&ticket={ticket}"
+                ))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::ORIGIN, "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // 5. GET /api/v1/terminal/ws with missing or invalid ticket -> 401
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/terminal/ws?session_id={session_id}&ticket=wrong-ticket"
+                ))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::ORIGIN, "http://127.0.0.1:3141")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 6. DELETE /api/v1/terminal/sessions/:id cleans up PTY session
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/v1/terminal/sessions/{session_id}"))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let deleted = read_json(resp).await;
+    assert_eq!(deleted["ok"], true);
+}

@@ -3,6 +3,7 @@ pub mod dto;
 pub mod error;
 pub mod launcher;
 pub mod os_store;
+pub mod pty;
 pub mod routes;
 pub mod security_mw;
 pub mod state;

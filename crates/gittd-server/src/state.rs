@@ -132,6 +132,7 @@ pub struct AppState {
     pub ephemeral_http_creds: Mutex<HashMap<String, CachedHttpCred>>,
     pub warming_http_origins: Mutex<HashSet<String>>,
     pub stale_git_auth_accounts: Mutex<HashSet<String>>,
+    pub terminal_sessions: Mutex<HashMap<String, Arc<crate::routes::terminal::TerminalSessionEntry>>>,
 }
 
 impl AppState {
@@ -174,6 +175,7 @@ impl AppState {
             ephemeral_http_creds: Mutex::new(HashMap::new()),
             warming_http_origins: Mutex::new(HashSet::new()),
             stale_git_auth_accounts: Mutex::new(HashSet::new()),
+            terminal_sessions: Mutex::new(HashMap::new()),
         })
     }
 

@@ -2,6 +2,7 @@ pub mod git;
 pub mod providers;
 pub mod repos;
 pub mod security;
+pub mod terminal;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -543,6 +544,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/system/open-url", post(open_external_url_handler))
         .route("/system/open-terminal", post(open_terminal_handler))
+        // Integrated Terminal Sessions & PTY WebSocket
+        .route(
+            "/terminal/sessions",
+            post(terminal::create_terminal_session_handler),
+        )
+        .route(
+            "/terminal/sessions/:id",
+            delete(terminal::close_terminal_session_handler),
+        )
+        .route("/terminal/ws", get(terminal::terminal_ws_handler))
         // Repositories
         .route("/repos", get(repos::list_repos))
         .route("/repos/open", post(repos::open_repo_handler))

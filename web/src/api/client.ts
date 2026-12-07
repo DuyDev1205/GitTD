@@ -45,6 +45,7 @@ import type {
   SecurityStatusResponse,
   SshKeyItem,
   StatusResponse,
+  TerminalSessionInfo,
   TerminalShell,
   UpdateApplyResponse,
   UpdateCheckResponse,
@@ -309,6 +310,26 @@ class GitTdApiClient {
       method: 'POST',
       body: JSON.stringify({ path, shell }),
     });
+  }
+
+  async createTerminalSession(path: string, shell?: TerminalShell): Promise<TerminalSessionInfo> {
+    return this.request<TerminalSessionInfo>('/api/v1/terminal/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ path, shell }),
+    });
+  }
+
+  async closeTerminalSession(sessionId: string): Promise<void> {
+    await this.request(`/api/v1/terminal/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  getTerminalWsUrl(sessionId: string, ticket: string): string {
+    const proto =
+      typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const host = typeof window !== 'undefined' ? window.location.host : '127.0.0.1:47831';
+    return `${proto}//${host}/api/v1/terminal/ws?session_id=${encodeURIComponent(sessionId)}&ticket=${encodeURIComponent(ticket)}`;
   }
 
   // --- Auto-Updater (Desktop only) ---

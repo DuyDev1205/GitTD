@@ -98,6 +98,9 @@ interface TopBarProps {
   onCycleTheme: () => void;
   terminalShell: TerminalShell;
   osName?: string;
+  isIntegratedTerminalOpen: boolean;
+  onToggleIntegratedTerminal: () => void;
+  onNewIntegratedTerminal: (shell?: TerminalShell) => void;
   onOpenTerminal: (shell?: TerminalShell) => void;
 }
 
@@ -157,6 +160,9 @@ export const TopBar = memo(function TopBar({
   onCycleTheme,
   terminalShell,
   osName,
+  isIntegratedTerminalOpen,
+  onToggleIntegratedTerminal,
+  onNewIntegratedTerminal,
   onOpenTerminal,
 }: TopBarProps) {
   const vaultUnlocked = securityStatus?.vault_unlocked ?? false;
@@ -165,22 +171,17 @@ export const TopBar = memo(function TopBar({
     (osName ?? '').toLowerCase().includes('darwin') ||
     (osName ?? '').toLowerCase().includes('mac') ||
     (typeof navigator !== 'undefined' && navigator.platform.toLowerCase().includes('mac'));
-  const terminalOptions: Array<{ shell: TerminalShell; label: string; dividerBefore?: boolean }> =
-    isMacOs
-      ? [
-          { shell: 'auto', label: 'Auto (Default)' },
-          { shell: 'terminal', label: 'Terminal.app' },
-          { shell: 'iterm', label: 'iTerm2' },
-          { shell: 'explorer', label: 'Open Folder in Finder', dividerBefore: true },
-        ]
-      : [
-          { shell: 'auto', label: 'Auto (Default)' },
-          { shell: 'wt', label: 'Windows Terminal' },
-          { shell: 'powershell', label: 'PowerShell' },
-          { shell: 'git-bash', label: 'Git Bash' },
-          { shell: 'cmd', label: 'Command Prompt' },
-          { shell: 'explorer', label: 'Open Folder in Explorer', dividerBefore: true },
-        ];
+  const integratedTerminalOptions: Array<{ shell: TerminalShell; label: string }> = isMacOs
+    ? [
+        { shell: 'auto', label: 'New Default Shell' },
+        { shell: 'zsh', label: 'New zsh Tab' },
+        { shell: 'bash', label: 'New bash Tab' },
+      ]
+    : [
+        { shell: 'powershell', label: 'New PowerShell Tab' },
+        { shell: 'git-bash', label: 'New Git Bash Tab' },
+        { shell: 'cmd', label: 'New Command Prompt Tab' },
+      ];
   const [aliasEditor, setAliasEditor] = useState<{
     repo: RepoSummary;
     alias: string;
@@ -722,9 +723,13 @@ export const TopBar = memo(function TopBar({
               type="button"
               data-testid="topbar-terminal-btn"
               disabled={!activeRepo}
-              onClick={() => onOpenTerminal()}
-              title={`Open Terminal in Repository (Ctrl+\`) · ${terminalShell}`}
-              className="h-7 px-2 rounded-l-md flex items-center gap-1.5 text-xs font-medium text-secondary hover:text-primary hover:bg-hover disabled:opacity-35 transition cursor-pointer"
+              onClick={onToggleIntegratedTerminal}
+              title={`Toggle Integrated Terminal (Ctrl+\`) · ${terminalShell}`}
+              className={`h-7 px-2 rounded-l-md flex items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
+                isIntegratedTerminalOpen
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'text-secondary hover:text-primary hover:bg-hover disabled:opacity-35'
+              }`}
             >
               <Terminal className="w-3.5 h-3.5 text-emerald-400" />
               <span>Terminal</span>
@@ -734,43 +739,66 @@ export const TopBar = memo(function TopBar({
               data-testid="topbar-terminal-menu-btn"
               disabled={!activeRepo}
               onClick={() => setOpenMenu((m) => (m === 'terminal' ? null : 'terminal'))}
-              title="Choose terminal shell"
-              className="h-7 px-1 rounded-r-md text-muted hover:text-primary hover:bg-hover disabled:opacity-35 transition cursor-pointer"
+              title="Terminal options"
+              className={`h-7 px-1 rounded-r-md transition cursor-pointer ${
+                isIntegratedTerminalOpen
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'text-muted hover:text-primary hover:bg-hover disabled:opacity-35'
+              }`}
             >
               <ChevronDown className="w-3 h-3" />
             </button>
 
             {openMenu === 'terminal' && (
-              <div className="absolute left-0 top-full mt-1.5 z-50 w-56 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs">
+              <div className="absolute left-0 top-full mt-1.5 z-50 w-60 rounded-lg bg-card border border-strong shadow-elevated py-1 text-xs">
                 <div className="px-3 py-1.5 text-[0.74rem] font-medium text-muted border-b border-subtle">
-                  Open Terminal at Repo
+                  Integrated Terminal (In-App)
                 </div>
-                {terminalOptions.map((opt) => {
-                  const active = opt.shell === terminalShell;
-                  return (
-                    <div key={opt.shell}>
-                      {opt.dividerBefore && <div className="my-1 border-t border-subtle" />}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenMenu(null);
-                          onOpenTerminal(opt.shell);
-                        }}
-                        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-hover cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2 text-primary">
-                          {opt.dividerBefore ? (
-                            <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
-                          ) : (
-                            <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                          )}
-                          <span>{opt.label}</span>
-                        </span>
-                        {active && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                      </button>
-                    </div>
-                  );
-                })}
+                {integratedTerminalOptions.map((opt) => (
+                  <button
+                    key={opt.shell}
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onNewIntegratedTerminal(opt.shell);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-hover text-primary cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{opt.label}</span>
+                    </span>
+                    {opt.shell === terminalShell && (
+                      <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    )}
+                  </button>
+                ))}
+                <div className="my-1 border-t border-subtle" />
+                <div className="px-3 py-1 text-[0.7rem] font-medium text-muted uppercase tracking-wider">
+                  External
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenTerminal();
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 text-left hover:bg-hover text-primary cursor-pointer"
+                >
+                  <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Open External Terminal Window</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenTerminal('explorer');
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 text-left hover:bg-hover text-primary cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>{isMacOs ? 'Open Folder in Finder' : 'Open Folder in Explorer'}</span>
+                </button>
               </div>
             )}
           </div>
