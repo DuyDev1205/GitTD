@@ -14,13 +14,10 @@ Write-Host "==> Querying latest Git TD Desktop release..."
 $Release = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers -UseBasicParsing
 
 $SetupAsset = $Release.assets | Where-Object { $_.name -like "Git-TD-*-windows-x64-setup.exe" } | Select-Object -First 1
-if (-not $SetupAsset) {
-    $SetupAsset = $Release.assets | Where-Object { $_.name -like "Git-TD-*-windows-x64.exe" } | Select-Object -First 1
-}
 $SumsAsset = $Release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
 
 if (-not $SetupAsset) {
-    throw "No Windows release asset found in $($Release.tag_name)."
+    throw "No Windows native Desktop installer asset (-windows-x64-setup.exe) found in $($Release.tag_name)."
 }
 if (-not $SumsAsset) {
     throw "SHA256SUMS.txt not found in $($Release.tag_name); aborting for safety."
@@ -61,12 +58,8 @@ try {
 
     Write-Host "==> Verified SHA-256: $ActualHash"
     Write-Host "==> Launching $($SetupAsset.name)..."
-    if ($SetupAsset.name -like '*-setup.exe') {
-        Start-Process -FilePath $InstallerPath -ArgumentList '/S', '/UPDATE', '/R' -Wait
-        Remove-Item -Recurse -Force -Path $TempDir -ErrorAction SilentlyContinue
-    } else {
-        Start-Process -FilePath $InstallerPath
-    }
+    Start-Process -FilePath $InstallerPath -ArgumentList '/S', '/UPDATE', '/R' -Wait
+    Remove-Item -Recurse -Force -Path $TempDir -ErrorAction SilentlyContinue
 } catch {
     Remove-Item -Recurse -Force -Path $TempDir -ErrorAction SilentlyContinue
     throw

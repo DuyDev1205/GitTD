@@ -1,6 +1,6 @@
 # Git TD
 
-**Git TD** is a fast, security-first, GitKraken-inspired **native Desktop Git client** built in **100% pure Rust** and **React 19 + TypeScript**. It is distributed exclusively for Desktop as a **Windows `.exe`** (NSIS installer & portable standalone executable) and a **macOS Universal `.dmg`** (Apple Silicon + Intel via Tauri v2).
+**Git TD** is a fast, security-first, GitKraken-inspired **native Desktop Git client** built in **100% pure Rust** and **React 19 + TypeScript**. It is distributed exclusively as a **native Tauri v2 Desktop App**: **Windows NSIS Installer (`Git-TD-v0.5.17-windows-x64-setup.exe`)** and **macOS Universal `.dmg` (`Git-TD-v0.5.17-macos-universal.dmg`)**.
 
 ---
 
@@ -53,19 +53,17 @@ See [SECURITY.md](SECURITY.md) for the complete threat model and control details
 
 ## Running Git TD
 
-### 1. Windows Desktop (`Git-TD-v0.5.16-windows-x64-setup.exe` / `Git-TD-v0.5.16-windows-x64.exe`)
+### 1. Windows Native Desktop (`Git-TD-v0.5.17-windows-x64-setup.exe`)
 Install via the SHA-256 verified PowerShell installer script:
 ```powershell
 powershell -ExecutionPolicy Bypass -File ./scripts/install-windows.ps1
 ```
-Or download the Windows NSIS installer (`Git-TD-v0.5.16-windows-x64-setup.exe`) or portable executable (`Git-TD-v0.5.16-windows-x64.exe`) directly from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page:
-- **Desktop Mode (Default)**: Double-click or run `.\Git-TD-v0.5.16-windows-x64.exe` — binds `127.0.0.1:47831` (falling back across `47832..=47839` / `:0`) with a fresh 256-bit token and opens a chromeless desktop window (`1440x900`).
-- **Headless / Local Server Mode**: `.\Git-TD-v0.5.16-windows-x64.exe --web --port 3141 --no-open`
+Or download the native Windows Tauri NSIS installer (`Git-TD-v0.5.17-windows-x64-setup.exe`) directly from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page.
 
 See [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) for SLSA Build Provenance verification (`gh attestation verify`) and configuring Azure Trusted Signing / SignPath / Apple Developer notarization secrets.
 
-### 2. macOS Universal `.dmg` (`Git-TD-v0.5.16-macos-universal.dmg`)
-Download `Git-TD-v0.5.16-macos-universal.dmg` (Apple Silicon + Intel Universal) from [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases), or build locally on macOS (`./scripts/build-macos-dmg.sh`).
+### 2. macOS Universal `.dmg` (`Git-TD-v0.5.17-macos-universal.dmg`)
+Download `Git-TD-v0.5.17-macos-universal.dmg` (Apple Silicon + Intel Universal) from [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases), or build locally on macOS (`./scripts/build-macos-dmg.sh`).
 
 ---
 
@@ -82,12 +80,12 @@ npm.cmd ci
 npm.cmd run build
 ```
 
-### Build Pure-Rust Desktop Server & Launcher
+### Build Pure-Rust Engine & Run Tests
 ```powershell
 cargo test --workspace
 cargo build --release -p gittd-server
 ```
-Or package the Windows portable `.exe` + `SHA256SUMS.txt` into `dist/releases/`:
+Or verify the frontend bundle + full Rust workspace test suite locally:
 ```powershell
 powershell -ExecutionPolicy Bypass -File ./scripts/build-windows.ps1
 ```
@@ -108,4 +106,4 @@ If your GitHub CLI OAuth token lacks the `workflow` scope when pushing `.github/
 ```bash
 gh auth refresh -s workflow
 ```
-Then ensure `.github/workflows/ci.yml` and `.github/workflows/release.yml` are present on `main` to trigger automated builds for Windows NSIS/portable `.exe` and macOS Universal `.dmg`.
+Then ensure `.github/workflows/ci.yml` and `.github/workflows/release.yml` are present on `main` to trigger automated builds for Windows NSIS `.exe` and macOS Universal `.dmg`.

@@ -34,7 +34,7 @@ jobs:
           path: web/dist
 
   build-windows:
-    name: Build Windows (Portable EXE + Tauri NSIS)
+    name: Build Windows Native Desktop App (Tauri NSIS)
     needs: build-frontend
     runs-on: windows-latest
     steps:
@@ -48,13 +48,6 @@ jobs:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build Standalone Portable EXE
-        shell: pwsh
-        run: |
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.5.16" }
-          cargo build --release -p gittd-server
-          New-Item -ItemType Directory -Force -Path dist/releases | Out-Null
-          Copy-Item -Force target/release/gittd-server.exe "dist/releases/Git-TD-$version-windows-x64.exe"
       - name: Build Tauri v2 NSIS Installer
         uses: tauri-apps/tauri-action@v0
         env:
@@ -66,13 +59,14 @@ jobs:
       - name: Collect NSIS Installer & Updater Signature
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.5.16" }
+          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.5.17" }
           $nsis = Get-ChildItem -Path @("src-tauri/target", "target") -Recurse -Filter "*.exe" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match 'bundle[\\/]nsis[\\/]' } |
             Select-Object -First 1
           if (-not $nsis) {
             throw "NSIS installer not found under src-tauri/target or target"
           }
+          New-Item -ItemType Directory -Force -Path dist/releases | Out-Null
           $dstExe = "dist/releases/Git-TD-$version-windows-x64-setup.exe"
           Copy-Item -Force $nsis.FullName $dstExe
           Write-Host "Collected NSIS installer: $($nsis.FullName)"
@@ -177,7 +171,7 @@ jobs:
           args: --target universal-apple-darwin --bundles dmg,app --config '{"build":{"beforeBuildCommand":""}}'
       - name: Collect Universal DMG & Updater Tarball
         run: |
-          VERSION="${GITHUB_REF_NAME:-v0.5.16}"
+          VERSION="${GITHUB_REF_NAME:-v0.5.17}"
           mkdir -p dist/releases
           DMG_FILE="$(find src-tauri/target target -path '*/bundle/dmg/*.dmg' 2>/dev/null | head -n 1 || true)"
           if [[ -z "$DMG_FILE" || ! -f "$DMG_FILE" ]]; then

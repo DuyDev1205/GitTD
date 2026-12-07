@@ -941,7 +941,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.16'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.17'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -1707,7 +1707,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.16');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.17');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -1878,7 +1878,7 @@ export function App() {
                 Windows (x64)
               </div>
               <div className="text-[11px] font-mono text-muted">
-                Installer (.exe) &amp; Portable (.exe)
+                Native Desktop Installer (.exe)
               </div>
             </div>
             <div className="p-3 rounded-xl bg-card border border-subtle space-y-1">

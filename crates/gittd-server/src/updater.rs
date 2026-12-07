@@ -183,56 +183,14 @@ pub fn verify_sha256_against_sums(
     Ok(computed)
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-fn is_tauri_exe_name(exe_path: &Path) -> bool {
-    let raw = exe_path.to_string_lossy();
-    let name = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let lower = name.to_ascii_lowercase();
-    lower == "git td.exe" || lower == "gittd-desktop.exe"
-}
-
-fn is_tauri_installed_windows() -> bool {
-    #[cfg(windows)]
-    {
-        std::env::current_exe()
-            .map(|p| is_tauri_exe_name(&p))
-            .unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
-pub fn pick_platform_asset_with_mode<'a>(
-    assets: &'a [GhAsset],
-    os: &str,
-    prefer_installer: bool,
-) -> (Option<&'a GhAsset>, bool) {
+pub fn pick_platform_asset<'a>(assets: &'a [GhAsset], os: &str) -> (Option<&'a GhAsset>, bool) {
     match os {
         "windows" => {
-            let setup = assets
+            if let Some(a) = assets
                 .iter()
-                .find(|a| a.name.starts_with("Git-TD-") && a.name.ends_with("-windows-x64-setup.exe"));
-            let portable = assets.iter().find(|a| {
-                a.name.starts_with("Git-TD-")
-                    && a.name.ends_with("-windows-x64.exe")
-                    && !a.name.ends_with("-setup.exe")
-            });
-            if prefer_installer {
-                if let Some(a) = setup {
-                    return (Some(a), true);
-                }
-                if let Some(a) = portable {
-                    return (Some(a), false);
-                }
-            } else {
-                if let Some(a) = portable {
-                    return (Some(a), true);
-                }
-                if let Some(a) = setup {
-                    return (Some(a), false);
-                }
+                .find(|a| a.name.starts_with("Git-TD-") && a.name.ends_with("-windows-x64-setup.exe"))
+            {
+                return (Some(a), true);
             }
         }
         "macos" => {
@@ -246,10 +204,6 @@ pub fn pick_platform_asset_with_mode<'a>(
         _ => {}
     }
     (None, false)
-}
-
-fn pick_platform_asset<'a>(assets: &'a [GhAsset], os: &str) -> (Option<&'a GhAsset>, bool) {
-    pick_platform_asset_with_mode(assets, os, is_tauri_installed_windows())
 }
 
 fn build_http_client() -> Result<reqwest::Client, ApiError> {
@@ -286,9 +240,9 @@ pub async fn update_check_handler(
         .map_err(|e| ApiError::internal(format!("failed to parse GitHub release JSON: {e}")))?;
 
     let latest_version = rel.tag_name.trim_start_matches(['v', 'V']).to_string();
-    let update_available = is_newer_version(&state.version, &latest_version);
     let os = std::env::consts::OS;
     let (picked, can_self_update) = pick_platform_asset(&rel.assets, os);
+    let update_available = is_newer_version(&state.version, &latest_version) && picked.is_some();
     let sha_asset = rel.assets.iter().find(|a| a.name == "SHA256SUMS.txt");
 
     Ok(Json(UpdateCheckResponse {
@@ -314,6 +268,11 @@ pub async fn update_apply_handler(
 ) -> Result<Json<UpdateApplyResponse>, ApiError> {
     let asset_name = validate_asset_name(&req.asset_name)?;
     validate_release_asset_url(&req.asset_url)?;
+    if asset_name.ends_with(".exe") && !asset_name.ends_with("-windows-x64-setup.exe") {
+        return Err(ApiError::bad_request(
+            "Only native Desktop installer packages (-windows-x64-setup.exe) are supported for self-update",
+        ));
+    }
 
     let sha_url = match req.sha256_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(u) => {
@@ -375,34 +334,7 @@ pub async fn update_apply_handler(
     let verified_sha256 = verify_sha256_against_sums(&asset_bytes, &asset_name, &sums_text)?;
 
     #[cfg(windows)]
-    if asset_name.ends_with(".exe") && !asset_name.ends_with("-setup.exe") {
-        let staged_path = stage_windows_self_update(&asset_bytes, &asset_name)?;
-        state.record_audit(
-            "app.update",
-            "user",
-            &asset_name,
-            "success",
-            &format!("Verified SHA-256 {verified_sha256}; restarting with updated executable"),
-        );
-
-        let staged_str = staged_path.to_string_lossy().into_owned();
-        tokio::spawn(async {
-            tokio::time::sleep(Duration::from_millis(450)).await;
-            std::process::exit(0);
-        });
-
-        return Ok(Json(UpdateApplyResponse {
-            ok: true,
-            status: "restarting".to_string(),
-            downloaded_path: staged_str,
-            verified_sha256,
-            message: "Update verified via SHA-256. Replacing executable and restarting Git TD..."
-                .to_string(),
-        }));
-    }
-
-    #[cfg(windows)]
-    if asset_name.ends_with("-setup.exe") {
+    if asset_name.ends_with("-windows-x64-setup.exe") {
         let staged_path = stage_windows_nsis_update(&asset_bytes, &asset_name)?;
         state.record_audit(
             "app.update",
@@ -519,46 +451,6 @@ fn stage_windows_nsis_update(bytes: &[u8], asset_name: &str) -> Result<PathBuf, 
     Ok(staged_setup)
 }
 
-#[cfg(windows)]
-fn stage_windows_self_update(bytes: &[u8], asset_name: &str) -> Result<PathBuf, ApiError> {
-    let pid = std::process::id();
-    let tmp = std::env::temp_dir();
-    let staged_exe = tmp.join(format!("gittd-update-{pid}-{asset_name}"));
-    std::fs::write(&staged_exe, bytes)
-        .map_err(|e| ApiError::internal(format!("failed to write staged update: {e}")))?;
-
-    let current_exe = std::env::current_exe()
-        .map_err(|e| ApiError::internal(format!("failed to locate current exe: {e}")))?;
-    let backup_exe = PathBuf::from(format!("{}.bak", current_exe.display()));
-    let script_path = tmp.join(format!("gittd-apply-update-{pid}.ps1"));
-
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'\n\
-         $pidToWait = {pid}\n\
-         $staged = '{staged}'\n\
-         $target = '{target}'\n\
-         $backup = '{backup}'\n\
-         for ($i = 0; $i -lt 100; $i++) {{\n\
-           if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
-           Start-Sleep -Milliseconds 300\n\
-         }}\n\
-         if (Test-Path $target) {{ Copy-Item -Force -Path $target -Destination $backup }}\n\
-         Copy-Item -Force -Path $staged -Destination $target\n\
-         Remove-Item -Force -ErrorAction SilentlyContinue -Path $staged\n\
-         Start-Process -FilePath $target\n\
-         Remove-Item -Force -ErrorAction SilentlyContinue -Path $MyInvocation.MyCommand.Path\n",
-        staged = ps_escape_single_quoted(&staged_exe),
-        target = ps_escape_single_quoted(&current_exe),
-        backup = ps_escape_single_quoted(&backup_exe),
-    );
-
-    std::fs::write(&script_path, script)
-        .map_err(|e| ApiError::internal(format!("failed to write updater script: {e}")))?;
-    spawn_hidden_powershell(&script_path)?;
-
-    Ok(staged_exe)
-}
-
 fn resolve_downloads_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         let home_dir = PathBuf::from(home);
@@ -628,60 +520,58 @@ mod tests {
     }
 
     #[test]
-    fn pick_platform_asset_switches_between_installer_and_portable() {
-        let assets = vec![
+    fn pick_platform_asset_only_picks_native_nsis_on_windows() {
+        let portable_only = vec![
             GhAsset {
-                name: "Git-TD-v0.4.2-windows-x64.exe".to_string(),
-                browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.4.2/Git-TD-v0.4.2-windows-x64.exe".to_string(),
-                size: 11_700_000,
+                name: "Git-TD-v0.5.16-windows-x64.exe".to_string(),
+                browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.16/Git-TD-v0.5.16-windows-x64.exe".to_string(),
+                size: 14_247_424,
             },
             GhAsset {
-                name: "Git-TD-v0.4.2-windows-x64-setup.exe".to_string(),
-                browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.4.2/Git-TD-v0.4.2-windows-x64-setup.exe".to_string(),
-                size: 5_279_000,
-            },
-            GhAsset {
-                name: "Git-TD-v0.4.2-macos-universal.dmg".to_string(),
-                browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.4.2/Git-TD-v0.4.2-macos-universal.dmg".to_string(),
-                size: 15_388_000,
-            },
-            GhAsset {
-                name: "gittd-web-v0.4.2.zip".to_string(),
-                browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.4.2/gittd-web-v0.4.2.zip".to_string(),
+                name: "gittd-web-v0.5.16.zip".to_string(),
+                browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.16/gittd-web-v0.5.16.zip".to_string(),
                 size: 624_000,
             },
         ];
+        let (missing_setup, can_self_missing) = pick_platform_asset(&portable_only, "windows");
+        assert!(missing_setup.is_none());
+        assert!(!can_self_missing);
 
-        let (picked_setup, can_self_setup) = pick_platform_asset_with_mode(&assets, "windows", true);
-        assert!(can_self_setup);
+        let full_assets = vec![
+            GhAsset {
+                name: "Git-TD-v0.5.17-windows-x64.exe".to_string(),
+                browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.17/Git-TD-v0.5.17-windows-x64.exe".to_string(),
+                size: 14_247_424,
+            },
+            GhAsset {
+                name: "Git-TD-v0.5.17-windows-x64-setup.exe".to_string(),
+                browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.17/Git-TD-v0.5.17-windows-x64-setup.exe".to_string(),
+                size: 6_900_000,
+            },
+            GhAsset {
+                name: "Git-TD-v0.5.17-macos-universal.dmg".to_string(),
+                browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.17/Git-TD-v0.5.17-macos-universal.dmg".to_string(),
+                size: 20_100_000,
+            },
+        ];
+
+        let (picked_win, can_self_win) = pick_platform_asset(&full_assets, "windows");
+        assert!(can_self_win);
         assert_eq!(
-            picked_setup.map(|a| a.name.as_str()),
-            Some("Git-TD-v0.4.2-windows-x64-setup.exe")
+            picked_win.map(|a| a.name.as_str()),
+            Some("Git-TD-v0.5.17-windows-x64-setup.exe")
         );
 
-        let (picked_portable, can_self_portable) =
-            pick_platform_asset_with_mode(&assets, "windows", false);
-        assert!(can_self_portable);
-        assert_eq!(
-            picked_portable.map(|a| a.name.as_str()),
-            Some("Git-TD-v0.4.2-windows-x64.exe")
-        );
-
-        let (picked_mac, can_self_mac) = pick_platform_asset_with_mode(&assets, "macos", false);
+        let (picked_mac, can_self_mac) = pick_platform_asset(&full_assets, "macos");
         assert!(can_self_mac);
         assert_eq!(
             picked_mac.map(|a| a.name.as_str()),
-            Some("Git-TD-v0.4.2-macos-universal.dmg")
+            Some("Git-TD-v0.5.17-macos-universal.dmg")
         );
 
-        let (picked_linux, can_self_linux) = pick_platform_asset_with_mode(&assets, "linux", false);
+        let (picked_linux, can_self_linux) = pick_platform_asset(&full_assets, "linux");
         assert!(picked_linux.is_none());
         assert!(!can_self_linux);
-
-        assert!(is_tauri_exe_name(Path::new(r"C:\Users\dev\AppData\Local\Git TD\Git TD.exe")));
-        assert!(is_tauri_exe_name(Path::new("gittd-desktop.exe")));
-        assert!(!is_tauri_exe_name(Path::new("Git-TD-v0.4.2-windows-x64.exe")));
-        assert!(!is_tauri_exe_name(Path::new("gittd-server.exe")));
     }
 
     #[test]

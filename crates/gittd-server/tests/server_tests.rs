@@ -920,15 +920,45 @@ async fn repos_reorder_git_config_and_desktop_only_updater() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-    // Updater must NEVER fall back to web zip assets
+    // Updater must NEVER fall back to web zip or portable exe assets
     let web_only_assets = vec![gittd_server::updater::GhAsset {
-        name: "gittd-web-v0.5.0.zip".to_string(),
-        browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.0/gittd-web-v0.5.0.zip".to_string(),
+        name: "gittd-web-v0.5.17.zip".to_string(),
+        browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.17/gittd-web-v0.5.17.zip".to_string(),
         size: 123_456,
     }];
-    assert!(gittd_server::updater::pick_platform_asset_with_mode(&web_only_assets, "windows", false).0.is_none());
-    assert!(gittd_server::updater::pick_platform_asset_with_mode(&web_only_assets, "macos", false).0.is_none());
-    assert!(gittd_server::updater::pick_platform_asset_with_mode(&web_only_assets, "linux", false).0.is_none());
+    assert!(gittd_server::updater::pick_platform_asset(&web_only_assets, "windows").0.is_none());
+    assert!(gittd_server::updater::pick_platform_asset(&web_only_assets, "macos").0.is_none());
+    assert!(gittd_server::updater::pick_platform_asset(&web_only_assets, "linux").0.is_none());
+
+    let portable_only_assets = vec![gittd_server::updater::GhAsset {
+        name: "Git-TD-v0.5.17-windows-x64.exe".to_string(),
+        browser_download_url: "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.17/Git-TD-v0.5.17-windows-x64.exe".to_string(),
+        size: 14_000_000,
+    }];
+    assert!(gittd_server::updater::pick_platform_asset(&portable_only_assets, "windows").0.is_none());
+
+    // Update apply must strictly reject portable .exe payloads even from the official GitHub URL
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/update/apply")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "asset_url": "https://github.com/DuyDev1205/GitTD/releases/download/v0.5.16/Git-TD-v0.5.16-windows-x64.exe",
+                        "asset_name": "Git-TD-v0.5.16-windows-x64.exe"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

@@ -1,10 +1,10 @@
-# Build and package Git TD Desktop for Windows x64 (pure-Rust gittd-server + SHA256SUMS.txt)
+# Build and verify Git TD frontend + pure-Rust backend on Windows x64 (native NSIS installers are built via `cargo tauri build --bundles nsis` / GitHub Actions)
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
 $WebDir = Join-Path $Root "web"
 $DistDir = Join-Path $Root "dist\releases"
-$Version = if ($env:GITTD_VERSION) { $env:GITTD_VERSION } else { "v0.5.16" }
+$Version = if ($env:GITTD_VERSION) { $env:GITTD_VERSION } else { "v0.5.17" }
 
 Write-Host "==> Building Git TD Desktop frontend in $WebDir"
 Push-Location $WebDir
@@ -32,21 +32,12 @@ try {
 
     New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
     Get-ChildItem -File $DistDir -Filter "gittd-web-*.zip" -ErrorAction SilentlyContinue | Remove-Item -Force
+    Get-ChildItem -File $DistDir -Filter "Git-TD-*-windows-x64.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
+    Get-ChildItem -File $DistDir -Filter "SHA256SUMS.txt" -ErrorAction SilentlyContinue | Remove-Item -Force
+
     $ExeSrc = Join-Path $Root "target\release\gittd-server.exe"
-    $ExeDst = Join-Path $DistDir "Git-TD-$Version-windows-x64.exe"
-    Copy-Item -Force $ExeSrc $ExeDst
-
-    Write-Host "==> Generating SHA256SUMS.txt"
-    $SumsPath = Join-Path $DistDir "SHA256SUMS.txt"
-    $Files = Get-ChildItem -File $DistDir | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
-    $Lines = foreach ($f in $Files) {
-        $hash = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLowerInvariant()
-        "$hash  $($f.Name)"
-    }
-    Set-Content -Path $SumsPath -Value $Lines -Encoding Ascii
-
-    Write-Host "==> Release artifacts in ${DistDir}:"
-    Get-ChildItem -File $DistDir | ForEach-Object { Write-Host "  $($_.Name) ($($_.Length) bytes)" }
+    Write-Host "==> Built pure-Rust engine binary: $ExeSrc ($([IO.FileInfo]::new($ExeSrc).Length) bytes)"
+    Write-Host "==> Note: Standalone portable EXEs are retired; native Desktop installers (-windows-x64-setup.exe) are built via Tauri / GitHub Actions ($Version)."
 }
 finally {
     Pop-Location
