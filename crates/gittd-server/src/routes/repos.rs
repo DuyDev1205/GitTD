@@ -88,6 +88,42 @@ pub async fn open_repo_handler(
         .remember_repo(info.path.clone(), info.name, info.head_branch)
         .await;
     state.record_audit("repo.open", "user", &info.path, "success", "Opened repository");
+
+    let bg_state = Arc::clone(&state);
+    let bg_repo = PathBuf::from(&info.path);
+    tokio::spawn(async move {
+        let Ok(remotes) = gittd_core::read_remotes_fast(&bg_repo).await else {
+            return;
+        };
+        let mut urls = Vec::new();
+        for r in remotes {
+            if !r.fetch_url.trim().is_empty() && !urls.contains(&r.fetch_url) {
+                urls.push(r.fetch_url);
+            }
+            if !r.push_url.trim().is_empty() && !urls.contains(&r.push_url) {
+                urls.push(r.push_url);
+            }
+        }
+        if urls.is_empty() {
+            return;
+        }
+        let matched = bg_state.resolve_remote_auth_accounts(None, &urls).await;
+        let matched_origins: std::collections::HashSet<String> =
+            matched.into_iter().map(|(o, _)| o).collect();
+        let mut seen = std::collections::HashSet::new();
+        for url_str in &urls {
+            let Some(origin) = gittd_security::extract_http_origin(url_str) else {
+                continue;
+            };
+            if !seen.insert(origin.clone()) || matched_origins.contains(&origin) {
+                continue;
+            }
+            if bg_state.get_ephemeral_http_cred(&origin).await.is_none() {
+                bg_state.spawn_warm_http_cred_from_system(origin);
+            }
+        }
+    });
+
     Ok(list_repos(State(state)).await)
 }
 

@@ -428,29 +428,51 @@ async fn collect_target_remote_urls(
     urls
 }
 
+struct BuiltHttpAuthEnv {
+    env_map: Option<HashMap<String, String>>,
+    covered_origins: std::collections::HashSet<String>,
+}
+
 fn build_http_auth_env(
     matched: &[(String, StoredAccount)],
-) -> Result<Option<HashMap<String, String>>, ApiError> {
-    let entries: Vec<(String, String, String)> = matched
-        .iter()
-        .filter(|(_, acc)| !acc.token.expose().is_empty())
-        .map(|(origin, acc)| {
-            (
-                origin.clone(),
-                git_username_for(acc),
-                acc.token.expose().to_string(),
-            )
-        })
-        .collect();
+    ephemeral_entries: &[(String, String, String)],
+) -> Result<BuiltHttpAuthEnv, ApiError> {
+    let mut entries: Vec<(String, String, String)> = Vec::new();
+    let mut covered_origins = std::collections::HashSet::new();
+
+    for (origin, acc) in matched {
+        if acc.token.expose().is_empty() || !covered_origins.insert(origin.clone()) {
+            continue;
+        }
+        entries.push((
+            origin.clone(),
+            git_username_for(acc),
+            acc.token.expose().to_string(),
+        ));
+    }
+
+    for (origin, user, secret) in ephemeral_entries {
+        if secret.is_empty() || !covered_origins.insert(origin.clone()) {
+            continue;
+        }
+        entries.push((origin.clone(), user.clone(), secret.clone()));
+    }
+
     if entries.is_empty() {
-        return Ok(None);
+        return Ok(BuiltHttpAuthEnv {
+            env_map: None,
+            covered_origins,
+        });
     }
     let auth = EphemeralHttpAuth::from_entries(&entries)?;
-    Ok(Some(auth.env_map().into_iter().collect()))
+    Ok(BuiltHttpAuthEnv {
+        env_map: Some(auth.env_map().into_iter().collect()),
+        covered_origins,
+    })
 }
 
 pub(crate) async fn run_git_op_with_urls_fast_auth<T, F, Fut>(
-    state: &AppState,
+    state: &Arc<AppState>,
     account_id: Option<&str>,
     urls: &[String],
     mut op: F,
@@ -459,12 +481,49 @@ where
     F: FnMut(Option<HashMap<String, String>>) -> Fut,
     Fut: std::future::Future<Output = Result<T, GitError>>,
 {
+    let mut http_origins: Vec<String> = Vec::new();
+    for url_str in urls {
+        if let Some(origin) = gittd_security::extract_http_origin(url_str) {
+            if !http_origins.contains(&origin) {
+                http_origins.push(origin);
+            }
+        }
+    }
+
     let mut matched = state.resolve_remote_auth_accounts(account_id, urls).await;
-    let env_map = build_http_auth_env(&matched)?;
+    let matched_origins: std::collections::HashSet<&str> =
+        matched.iter().map(|(o, _)| o.as_str()).collect();
+    let mut ephemeral_entries: Vec<(String, String, String)> = Vec::new();
+    let mut used_ephemeral_origins: Vec<String> = Vec::new();
+    for origin in &http_origins {
+        if matched_origins.contains(origin.as_str()) {
+            continue;
+        }
+        if let Some((user, secret)) = state.get_ephemeral_http_cred(origin).await {
+            used_ephemeral_origins.push(origin.clone());
+            ephemeral_entries.push((origin.clone(), user, secret));
+        }
+    }
+
+    let BuiltHttpAuthEnv {
+        env_map,
+        covered_origins,
+    } = build_http_auth_env(&matched, &ephemeral_entries)?;
 
     match op(env_map.clone()).await {
-        Ok(val) => Ok(val),
+        Ok(val) => {
+            for origin in &http_origins {
+                if !covered_origins.contains(origin) {
+                    state.spawn_warm_http_cred_from_system(origin.clone());
+                }
+            }
+            Ok(val)
+        }
         Err(err) if env_map.is_some() && is_git_http_auth_error(&err) => {
+            for origin in &used_ephemeral_origins {
+                state.evict_ephemeral_http_cred(origin).await;
+            }
+
             let mut refreshed_any = false;
             for (_, acc) in &mut matched {
                 if acc.metadata.provider == ProviderKind::GitLab {
@@ -476,22 +535,40 @@ where
             }
 
             if refreshed_any {
-                let retry_env = build_http_auth_env(&matched)?;
+                let BuiltHttpAuthEnv {
+                    env_map: retry_env,
+                    covered_origins: retry_covered,
+                } = build_http_auth_env(&matched, &[])?;
                 match op(retry_env).await {
-                    Ok(val) => return Ok(val),
+                    Ok(val) => {
+                        for origin in &http_origins {
+                            if !retry_covered.contains(origin) {
+                                state.spawn_warm_http_cred_from_system(origin.clone());
+                            }
+                        }
+                        return Ok(val);
+                    }
                     Err(e) if !is_git_http_auth_error(&e) => return Err(ApiError::from(e)),
                     Err(_) => {}
                 }
             }
 
-            op(None).await.map_err(ApiError::from)
+            for (_, acc) in &matched {
+                state.mark_git_auth_account_stale(&acc.metadata.id).await;
+            }
+
+            let fallback_res = op(None).await.map_err(ApiError::from)?;
+            for origin in &http_origins {
+                state.spawn_warm_http_cred_from_system(origin.clone());
+            }
+            Ok(fallback_res)
         }
         Err(err) => Err(ApiError::from(err)),
     }
 }
 
 pub(crate) async fn run_git_remote_with_fast_auth<T, F, Fut>(
-    state: &AppState,
+    state: &Arc<AppState>,
     repo_path: &Path,
     remote_name: Option<&str>,
     fetch_all: bool,

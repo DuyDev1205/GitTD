@@ -215,11 +215,20 @@ async fn save_connected_account_with_oauth(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()),
     };
+    let host_lower = stored.host.to_ascii_lowercase();
+    let origin_from_base = gittd_security::extract_http_origin(&stored.metadata.base_url);
     let dto = ProviderAccountDto::from(&stored);
     state.save_token_to_os_store(&dto.id, &token);
     state.try_save_token_to_vault(&dto.id, &token).await;
     if let Some(rt) = refresh_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         state.save_token_to_os_store(&format!("refresh:{}", dto.id), rt);
+    }
+    state.clear_git_auth_account_stale(&dto.id).await;
+    state
+        .evict_ephemeral_http_cred(&format!("https://{host_lower}/"))
+        .await;
+    if let Some(base_origin) = origin_from_base {
+        state.evict_ephemeral_http_cred(&base_origin).await;
     }
 
     let stale_ids: Vec<String> = {
@@ -497,6 +506,7 @@ pub async fn disconnect_account_handler(
     }
     state.delete_token_from_os_store(&id);
     state.delete_token_from_os_store(&format!("refresh:{id}"));
+    state.clear_git_auth_account_stale(&id).await;
     state.persist_accounts().await;
     state.record_audit("provider.disconnect", "user", &id, "success", "Disconnected account");
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -802,6 +812,13 @@ pub(crate) async fn try_refresh_gitlab_pkce_account(
         target.token = SecretToken::new(tok.access_token);
         target.clone()
     };
+    state.clear_git_auth_account_stale(&acc.metadata.id).await;
+    state
+        .evict_ephemeral_http_cred(&format!("https://{}/", acc.host.to_ascii_lowercase()))
+        .await;
+    if let Some(base_origin) = gittd_security::extract_http_origin(&acc.metadata.base_url) {
+        state.evict_ephemeral_http_cred(&base_origin).await;
+    }
     state.record_audit(
         "provider.refresh",
         "system",

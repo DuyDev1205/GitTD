@@ -1,15 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::AtomicU16;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use gittd_core::UndoManager;
 use gittd_providers::{ProviderAccount, ProviderKind, SecretToken};
-use gittd_security::{AuditLog, Vault};
+use gittd_security::{AuditLog, SecretString, Vault};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -103,6 +103,15 @@ struct PersistedAccountMeta {
     oauth_redirect_uri: Option<String>,
 }
 
+const EPHEMERAL_HTTP_CRED_TTL: Duration = Duration::from_secs(20 * 60);
+
+#[derive(Clone)]
+pub struct CachedHttpCred {
+    pub username: String,
+    pub secret: SecretString,
+    pub cached_at: Instant,
+}
+
 pub struct AppState {
     pub session_token: String,
     pub mode: ServerMode,
@@ -120,6 +129,9 @@ pub struct AppState {
     pub server_port: Arc<AtomicU16>,
     pub commit_detail_cache: Mutex<HashMap<(String, String), CommitDetailDto>>,
     pub ui_prefs: Mutex<serde_json::Map<String, serde_json::Value>>,
+    pub ephemeral_http_creds: Mutex<HashMap<String, CachedHttpCred>>,
+    pub warming_http_origins: Mutex<HashSet<String>>,
+    pub stale_git_auth_accounts: Mutex<HashSet<String>>,
 }
 
 impl AppState {
@@ -159,6 +171,9 @@ impl AppState {
             server_port: Arc::new(AtomicU16::new(0)),
             commit_detail_cache: Mutex::new(HashMap::new()),
             ui_prefs: Mutex::new(ui_prefs),
+            ephemeral_http_creds: Mutex::new(HashMap::new()),
+            warming_http_origins: Mutex::new(HashSet::new()),
+            stale_git_auth_accounts: Mutex::new(HashSet::new()),
         })
     }
 
@@ -462,14 +477,104 @@ impl AppState {
         }
     }
 
+    pub async fn get_ephemeral_http_cred(&self, origin: &str) -> Option<(String, String)> {
+        let mut cache = self.ephemeral_http_creds.lock().await;
+        if let Some(entry) = cache.get(origin) {
+            if entry.cached_at.elapsed() >= EPHEMERAL_HTTP_CRED_TTL {
+                cache.remove(origin);
+                return None;
+            }
+            return Some((
+                entry.username.clone(),
+                entry.secret.expose_secret().to_string(),
+            ));
+        }
+        None
+    }
+
+    pub async fn put_ephemeral_http_cred(&self, origin: String, username: String, secret: String) {
+        let mut cache = self.ephemeral_http_creds.lock().await;
+        if secret.is_empty() {
+            cache.remove(&origin);
+            return;
+        }
+        cache.insert(
+            origin,
+            CachedHttpCred {
+                username,
+                secret: SecretString::new(secret),
+                cached_at: Instant::now(),
+            },
+        );
+    }
+
+    pub async fn evict_ephemeral_http_cred(&self, origin: &str) {
+        self.ephemeral_http_creds.lock().await.remove(origin);
+    }
+
+    pub async fn mark_git_auth_account_stale(&self, account_id: &str) {
+        self.stale_git_auth_accounts
+            .lock()
+            .await
+            .insert(account_id.to_string());
+    }
+
+    pub async fn clear_git_auth_account_stale(&self, account_id: &str) {
+        self.stale_git_auth_accounts.lock().await.remove(account_id);
+    }
+
+    pub fn spawn_warm_http_cred_from_system(self: &Arc<Self>, origin: String) {
+        let Ok(parsed) = url::Url::parse(&origin) else {
+            return;
+        };
+        if parsed.scheme() != "https" {
+            return;
+        }
+        let Some(host_str) = parsed.host_str() else {
+            return;
+        };
+        let host = match parsed.port() {
+            Some(port) => format!("{host_str}:{port}"),
+            None => host_str.to_string(),
+        };
+
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            if state.get_ephemeral_http_cred(&origin).await.is_some() {
+                return;
+            }
+            {
+                let mut warming = state.warming_http_origins.lock().await;
+                if !warming.insert(origin.clone()) {
+                    return;
+                }
+            }
+
+            let filled = run_git_credential_fill_with_timeout(&host, 3).await;
+            if let Some((user_opt, pass)) = filled {
+                if !pass.is_empty() {
+                    let username = user_opt
+                        .map(|u| u.trim().to_string())
+                        .filter(|u| !u.is_empty())
+                        .unwrap_or_else(|| "oauth2".to_string());
+                    state
+                        .put_ephemeral_http_cred(origin.clone(), username, pass)
+                        .await;
+                }
+            }
+            state.warming_http_origins.lock().await.remove(&origin);
+        });
+    }
+
     pub async fn resolve_remote_auth_accounts(
         &self,
         account_id: Option<&str>,
         remote_urls: &[String],
     ) -> Vec<(String, StoredAccount)> {
-        let mut seen_origins = std::collections::HashSet::new();
+        let mut seen_origins = HashSet::new();
         let mut matched = Vec::new();
         let allow_any_host_for_explicit_id = remote_urls.len() <= 1;
+        let stale_ids = self.stale_git_auth_accounts.lock().await.clone();
 
         for url_str in remote_urls {
             let Some(origin) = gittd_security::extract_http_origin(url_str) else {
@@ -499,11 +604,15 @@ impl AppState {
                                 accounts
                                     .iter()
                                     .find(|a| {
-                                        a.host.eq_ignore_ascii_case(h)
+                                        !stale_ids.contains(&a.metadata.id)
+                                            && a.host.eq_ignore_ascii_case(h)
                                             && !a.token.expose().is_empty()
                                     })
                                     .or_else(|| {
-                                        accounts.iter().find(|a| a.host.eq_ignore_ascii_case(h))
+                                        accounts.iter().find(|a| {
+                                            !stale_ids.contains(&a.metadata.id)
+                                                && a.host.eq_ignore_ascii_case(h)
+                                        })
                                     })
                             })
                         })
@@ -512,13 +621,15 @@ impl AppState {
                     accounts
                         .iter()
                         .find(|a| {
-                            a.host.eq_ignore_ascii_case(host_lower)
+                            !stale_ids.contains(&a.metadata.id)
+                                && a.host.eq_ignore_ascii_case(host_lower)
                                 && !a.token.expose().is_empty()
                         })
                         .or_else(|| {
-                            accounts
-                                .iter()
-                                .find(|a| a.host.eq_ignore_ascii_case(host_lower))
+                            accounts.iter().find(|a| {
+                                !stale_ids.contains(&a.metadata.id)
+                                    && a.host.eq_ignore_ascii_case(host_lower)
+                            })
                         })
                         .map(|a| a.metadata.id.clone())
                 } else {
@@ -877,4 +988,91 @@ pub(crate) async fn run_git_credential_fill_with_timeout(
     let stdout = String::from_utf8_lossy(&out.stdout);
     let (username, password) = parse_git_credential_output(&stdout);
     password.map(|pw| (username, pw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn ephemeral_http_creds_put_get_evict_and_ttl() {
+        let tmp = TempDir::new().expect("create temp dir");
+        let state = AppState::new(ServerMode::Web, tmp.path().join("data"), "tok".to_string()).await;
+        let origin = "https://gitlab.com/".to_string();
+
+        assert!(state.get_ephemeral_http_cred(&origin).await.is_none());
+
+        state
+            .put_ephemeral_http_cred(origin.clone(), "oauth2".to_string(), "sec-123".to_string())
+            .await;
+        assert_eq!(
+            state.get_ephemeral_http_cred(&origin).await,
+            Some(("oauth2".to_string(), "sec-123".to_string()))
+        );
+
+        state.evict_ephemeral_http_cred(&origin).await;
+        assert!(state.get_ephemeral_http_cred(&origin).await.is_none());
+
+        {
+            let mut cache = state.ephemeral_http_creds.lock().await;
+            cache.insert(
+                origin.clone(),
+                CachedHttpCred {
+                    username: "oauth2".to_string(),
+                    secret: SecretString::new("expired"),
+                    cached_at: Instant::now() - EPHEMERAL_HTTP_CRED_TTL - Duration::from_secs(1),
+                },
+            );
+        }
+        assert!(state.get_ephemeral_http_cred(&origin).await.is_none());
+        assert!(!state.ephemeral_http_creds.lock().await.contains_key(&origin));
+    }
+
+    #[tokio::test]
+    async fn stale_git_auth_accounts_skip_until_cleared() {
+        let tmp = TempDir::new().expect("create temp dir");
+        let state = AppState::new(ServerMode::Web, tmp.path().join("data"), "tok".to_string()).await;
+        let acc_id = "gitlab:gitlab.com:alice".to_string();
+        let stored = StoredAccount {
+            metadata: ProviderAccount {
+                id: acc_id.clone(),
+                provider: ProviderKind::GitLab,
+                username: "alice".to_string(),
+                display_name: Some("Alice".to_string()),
+                email: None,
+                avatar_url: None,
+                base_url: "https://gitlab.com".to_string(),
+                scopes: vec!["api".to_string()],
+                auth_method: "oauth".to_string(),
+            },
+            label: "GitLab (alice)".to_string(),
+            host: "gitlab.com".to_string(),
+            created_at: Utc::now().to_rfc3339(),
+            token: SecretToken::new("tok-alice"),
+            username_for_git: "alice".to_string(),
+            oauth_client_id: None,
+            oauth_redirect_uri: None,
+        };
+        state.accounts.lock().await.push(stored);
+
+        let urls = vec!["https://gitlab.com/team/webapp.git".to_string()];
+        let initial = state.resolve_remote_auth_accounts(None, &urls).await;
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].1.metadata.id, acc_id);
+
+        state.mark_git_auth_account_stale(&acc_id).await;
+        let while_stale = state.resolve_remote_auth_accounts(None, &urls).await;
+        assert!(while_stale.is_empty(), "stale account must be skipped automatically");
+
+        let explicit = state
+            .resolve_remote_auth_accounts(Some(&acc_id), &urls)
+            .await;
+        assert_eq!(explicit.len(), 1, "explicit account_id still resolves");
+
+        state.clear_git_auth_account_stale(&acc_id).await;
+        let restored = state.resolve_remote_auth_accounts(None, &urls).await;
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].1.metadata.id, acc_id);
+    }
 }
