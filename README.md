@@ -1,6 +1,6 @@
 # Git TD
 
-**Git TD** is a fast, security-first, GitKraken-inspired **native Desktop Git client** built in **100% pure Rust** and **React 19 + TypeScript**. It is distributed exclusively as a **native Tauri v2 Desktop App**: **Windows NSIS Installer (`Git-TD-v0.5.19-windows-x64-setup.exe`)** and **macOS Universal `.dmg` (`Git-TD-v0.5.19-macos-universal.dmg`)**.
+**Git TD** is a fast, security-first, GitKraken-inspired **native Desktop Git client** built in **100% pure Rust** and **React 19 + TypeScript**. It is distributed exclusively as a **native Tauri v2 Desktop App**: **Windows NSIS Installer (`Git-TD-v0.5.20-windows-x64-setup.exe`)** and **macOS Universal `.dmg` (`Git-TD-v0.5.20-macos-universal.dmg`)**.
 
 ---
 
@@ -53,17 +53,17 @@ See [SECURITY.md](SECURITY.md) for the complete threat model and control details
 
 ## Running Git TD
 
-### 1. Windows Native Desktop (`Git-TD-v0.5.19-windows-x64-setup.exe`)
+### 1. Windows Native Desktop (`Git-TD-v0.5.20-windows-x64-setup.exe`)
 Install via the SHA-256 verified PowerShell installer script:
 ```powershell
 powershell -ExecutionPolicy Bypass -File ./scripts/install-windows.ps1
 ```
-Or download the native Windows Tauri NSIS installer (`Git-TD-v0.5.19-windows-x64-setup.exe`) directly from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page.
+Or download the native Windows Tauri NSIS installer (`Git-TD-v0.5.20-windows-x64-setup.exe`) directly from the [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases) page.
 
 See [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) for SLSA Build Provenance verification (`gh attestation verify`) and configuring Azure Trusted Signing / SignPath / Apple Developer notarization secrets.
 
-### 2. macOS Universal `.dmg` (`Git-TD-v0.5.19-macos-universal.dmg`)
-Download `Git-TD-v0.5.19-macos-universal.dmg` (Apple Silicon + Intel Universal) from [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases), or build locally on macOS (`./scripts/build-macos-dmg.sh`).
+### 2. macOS Universal `.dmg` (`Git-TD-v0.5.20-macos-universal.dmg`)
+Download `Git-TD-v0.5.20-macos-universal.dmg` (Apple Silicon + Intel Universal) from [GitHub Releases](https://github.com/DuyDev1205/GitTD/releases), or build locally on macOS (`./scripts/build-macos-dmg.sh`).
 
 ---
 

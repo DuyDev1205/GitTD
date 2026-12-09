@@ -128,6 +128,7 @@ export interface StatusResponse {
   untracked: StatusFileEntry[];
   conflicted: StatusFileEntry[];
   repo_state: RepoState;
+  head_oid?: string | null;
 }
 
 export interface BranchRef {
@@ -612,6 +613,13 @@ export interface TerminalSessionInfo {
   shell: string;
   cwd: string;
   ticket: string;
+}
+
+export interface TerminalTicketResponse {
+  session_id: string;
+  ticket: string;
+  exited: boolean;
+  exit_code?: number | null;
 }
 
 export const UI_SCALE_OPTIONS = [0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.25] as const;

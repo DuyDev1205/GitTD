@@ -1471,11 +1471,34 @@ async fn snapshot_endpoint_returns_graph_refs_and_optional_status() {
         .iter()
         .any(|b| b["name"] == "main" && b["is_head"] == true));
     assert_eq!(snap_with_status["status"]["branch"], "main");
+    let expected_head_oid = snap_with_status["graph"]["nodes"][0]["sha"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!expected_head_oid.is_empty());
+    assert_eq!(snap_with_status["status"]["head_oid"], expected_head_oid);
     assert!(snap_with_status["status"]["untracked"]
         .as_array()
         .unwrap()
         .iter()
         .any(|f| f["path"] == "notes.txt"));
+
+    // 1b. GET /api/v1/git/status returns non-empty head_oid matching HEAD SHA
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/git/status?repo={enc_repo}"))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let direct_status = read_json(resp).await;
+    assert_eq!(direct_status["head_oid"], expected_head_oid);
 
     // 2. include_status=false omits status while preserving graph & refs
     let resp = app
@@ -1690,6 +1713,94 @@ async fn integrated_terminal_sessions_and_ws_security_guards() {
             Request::builder()
                 .uri(format!(
                     "/api/v1/terminal/ws?session_id={session_id}&ticket=wrong-ticket"
+                ))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::ORIGIN, "http://127.0.0.1:3141")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 5b. POST /api/v1/terminal/sessions/:id/ticket requires Bearer auth -> 401
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/terminal/sessions/{session_id}/ticket"))
+                .header(header::HOST, "127.0.0.1:3141")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 5c. POST /api/v1/terminal/sessions/nonexistent/ticket -> 404
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/terminal/sessions/nonexistent-session/ticket")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // 5d. POST /api/v1/terminal/sessions/:id/ticket -> 200 fresh single-use ticket
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/terminal/sessions/{session_id}/ticket"))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let reissued = read_json(resp).await;
+    assert_eq!(reissued["session_id"], session_id);
+    assert_eq!(reissued["exited"], false);
+    assert!(reissued["exit_code"].is_null());
+    let fresh_ticket = reissued["ticket"].as_str().unwrap().to_string();
+    assert_eq!(fresh_ticket.len(), 64);
+    assert_ne!(fresh_ticket, ticket);
+
+    // Consuming fresh ticket reaches WS upgrade check once (400 missing upgrade header),
+    // and fails ticket validation on second attempt (401).
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/terminal/ws?session_id={session_id}&ticket={fresh_ticket}&replay=0"
+                ))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::ORIGIN, "http://127.0.0.1:3141")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/terminal/ws?session_id={session_id}&ticket={fresh_ticket}&replay=0"
                 ))
                 .header(header::HOST, "127.0.0.1:3141")
                 .header(header::ORIGIN, "http://127.0.0.1:3141")

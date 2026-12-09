@@ -143,6 +143,8 @@ pub struct StatusEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusResponse {
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_oid: Option<String>,
     pub upstream: Option<String>,
     pub ahead: usize,
     pub behind: usize,
@@ -1355,6 +1357,7 @@ pub fn parse_porcelain_v2_z(bytes: &[u8], repo_state: RepoState) -> StatusRespon
     let tokens: Vec<&str> = text.split('\0').collect();
 
     let mut branch: Option<String> = None;
+    let mut head_oid: Option<String> = None;
     let mut upstream: Option<String> = None;
     let mut ahead: usize = 0;
     let mut behind: usize = 0;
@@ -1372,7 +1375,12 @@ pub fn parse_porcelain_v2_z(bytes: &[u8], repo_state: RepoState) -> StatusRespon
         }
 
         if let Some(hdr) = tok.strip_prefix("# ") {
-            if let Some(val) = hdr.strip_prefix("branch.head ") {
+            if let Some(val) = hdr.strip_prefix("branch.oid ") {
+                let v = val.trim();
+                if v != "(initial)" && !v.is_empty() {
+                    head_oid = Some(v.to_string());
+                }
+            } else if let Some(val) = hdr.strip_prefix("branch.head ") {
                 let v = val.trim();
                 if v != "(detached)" {
                     branch = Some(v.to_string());
@@ -1433,6 +1441,7 @@ pub fn parse_porcelain_v2_z(bytes: &[u8], repo_state: RepoState) -> StatusRespon
 
     StatusResponse {
         branch,
+        head_oid,
         upstream,
         ahead,
         behind,

@@ -448,6 +448,7 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.rs\0\
 
     let status = parse_porcelain_v2_z(porcelain, RepoState::Merging);
     assert_eq!(status.branch.as_deref(), Some("main"));
+    assert_eq!(status.head_oid.as_deref(), Some("abcdef1234567890"));
     assert_eq!(status.upstream.as_deref(), Some("origin/main"));
     assert_eq!(status.ahead, 3);
     assert_eq!(status.behind, 1);
@@ -458,6 +459,11 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.rs\0\
     assert_eq!(status.unstaged.len(), 1);
     assert_eq!(status.conflicted.len(), 1);
     assert_eq!(status.untracked.len(), 1);
+
+    let initial_porcelain = b"# branch.oid (initial)\0# branch.head main\0";
+    let initial_status = parse_porcelain_v2_z(initial_porcelain, RepoState::Clean);
+    assert_eq!(initial_status.branch.as_deref(), Some("main"));
+    assert_eq!(initial_status.head_oid, None);
 }
 
 #[tokio::test]

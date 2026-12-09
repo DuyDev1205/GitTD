@@ -33,11 +33,15 @@ interface TerminalPanelProps {
   onSelectTab: (sessionId: string) => void;
   onReorderTabs?: (orderedSessionIds: string[]) => void;
   onCreateTab: (shell?: TerminalShell) => Promise<void>;
+  onRestartTab?: (sessionId: string, shell?: TerminalShell) => Promise<void>;
   onCloseTab: (sessionId: string) => Promise<void>;
   onMinimize: () => void;
   onCloseAllForRepo: () => Promise<void>;
   onOpenExternal: (shell?: TerminalShell) => void;
 }
+
+const consumedTicketSet = new Set<string>();
+const RECONNECT_DELAYS_MS = [400, 1000, 2000];
 
 function getXtermTheme(theme: ThemeName): ITheme {
   if (theme === 'studio-light') {
@@ -125,6 +129,7 @@ export function TerminalPanel({
   onSelectTab,
   onReorderTabs,
   onCreateTab,
+  onRestartTab,
   onCloseTab,
   onMinimize,
   onCloseAllForRepo,
@@ -341,7 +346,7 @@ export function TerminalPanel({
             type="button"
             data-testid="terminal-new-tab-btn"
             onClick={() => void onCreateTab()}
-            title="New Terminal Tab"
+            title="New Terminal Tab (Ctrl+Shift+`)"
             className="h-7 w-7 rounded-md hover:bg-hover text-secondary hover:text-primary flex items-center justify-center cursor-pointer shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -463,6 +468,7 @@ export function TerminalPanel({
             tab={tab}
             visible={isOpen && tab.repoPath === repoPath && tab.sessionId === effectiveActiveId}
             theme={theme}
+            onRestartTab={onRestartTab}
           />
         ))}
       </div>
@@ -474,16 +480,22 @@ function TerminalSessionView({
   tab,
   visible,
   theme,
+  onRestartTab,
 }: {
   tab: IntegratedTerminalTab;
   visible: boolean;
   theme: ThemeName;
+  onRestartTab?: (sessionId: string, shell?: TerminalShell) => Promise<void>;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const exitedRef = useRef(false);
+  const hasOpenedOnceRef = useRef(false);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const [sessionState, setSessionState] = useState<'live' | 'reconnecting' | 'exited' | 'disconnected'>('live');
 
   const sendInput = useCallback((data: string) => {
     const ws = wsRef.current;
@@ -510,6 +522,11 @@ function TerminalSessionView({
     const el = containerRef.current;
     if (!el) return;
 
+    exitedRef.current = false;
+    hasOpenedOnceRef.current = false;
+    reconnectAttemptRef.current = 0;
+    setSessionState('live');
+
     const term = new XTerm({
       cursorBlink: true,
       fontFamily: '"JetBrains Mono", ui-monospace, monospace',
@@ -527,7 +544,11 @@ function TerminalSessionView({
     fitRef.current = fitAddon;
 
     term.attachCustomKeyEventHandler((ev) => {
-      if ((ev.ctrlKey || ev.metaKey) && (ev.code === 'Backquote' || ev.key === '`')) {
+      if (
+        (ev.ctrlKey || ev.metaKey) &&
+        !ev.altKey &&
+        (ev.code === 'Backquote' || ev.key === '`' || ev.key === '~')
+      ) {
         return false;
       }
       if (
@@ -555,51 +576,111 @@ function TerminalSessionView({
       return true;
     });
 
-    const ws = new WebSocket(api.getTerminalWsUrl(tab.sessionId, tab.ticket));
-    ws.binaryType = 'arraybuffer';
-    wsRef.current = ws;
-
     let disposed = false;
 
-    ws.onopen = () => {
-      if (disposed) return;
-      try {
-        if (el.clientWidth > 0 && el.clientHeight > 0) {
-          fitAddon.fit();
-        }
-      } catch {
-        // ignore initial fit if hidden
-      }
-      sendResize();
+    const markDisconnected = () => {
+      if (disposed || exitedRef.current) return;
+      setSessionState('disconnected');
+      term.write('\r\n\x1b[2m[Terminal session disconnected]\x1b[0m\r\n');
     };
 
-    ws.onmessage = (ev) => {
-      if (disposed) return;
-      if (ev.data instanceof ArrayBuffer) {
-        term.write(new Uint8Array(ev.data));
+    const scheduleReconnect = () => {
+      if (disposed || exitedRef.current) return;
+      const attempt = reconnectAttemptRef.current;
+      if (attempt >= RECONNECT_DELAYS_MS.length) {
+        markDisconnected();
         return;
       }
-      if (typeof ev.data === 'string') {
-        if (ev.data.startsWith('{')) {
-          try {
-            const parsed = JSON.parse(ev.data) as { type?: string; code?: number };
-            if (parsed?.type === 'exit') {
-              exitedRef.current = true;
-              term.write(`\r\n\x1b[2m[Process exited with code ${parsed.code ?? 0}]\x1b[0m\r\n`);
-              return;
-            }
-          } catch {
-            // treat as plain output
-          }
-        }
-        term.write(ev.data);
+      reconnectAttemptRef.current = attempt + 1;
+      setSessionState('reconnecting');
+      const delay = RECONNECT_DELAYS_MS[attempt];
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
       }
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        void connect(null, !hasOpenedOnceRef.current);
+      }, delay);
     };
 
-    ws.onclose = () => {
+    const connect = async (initialTicket: string | null, replay: boolean) => {
       if (disposed || exitedRef.current) return;
-      term.write('\r\n\x1b[2m[Terminal session closed]\x1b[0m\r\n');
+      let ticket = initialTicket;
+      if (!ticket || consumedTicketSet.has(ticket)) {
+        try {
+          const res = await api.issueTerminalTicket(tab.sessionId);
+          if (disposed || exitedRef.current) return;
+          if (res.exited) {
+            exitedRef.current = true;
+            setSessionState('exited');
+            term.write(`\r\n\x1b[2m[Process exited with code ${res.exit_code ?? 0}]\x1b[0m\r\n`);
+            return;
+          }
+          ticket = res.ticket;
+        } catch {
+          markDisconnected();
+          return;
+        }
+      }
+      if (!ticket || disposed) return;
+      consumedTicketSet.add(ticket);
+
+      const ws = new WebSocket(api.getTerminalWsUrl(tab.sessionId, ticket, replay));
+      ws.binaryType = 'arraybuffer';
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (disposed) {
+          ws.close();
+          return;
+        }
+        hasOpenedOnceRef.current = true;
+        reconnectAttemptRef.current = 0;
+        setSessionState('live');
+        try {
+          if (el.clientWidth > 0 && el.clientHeight > 0) {
+            fitAddon.fit();
+          }
+        } catch {
+          // ignore initial fit if hidden
+        }
+        sendResize();
+      };
+
+      ws.onmessage = (ev) => {
+        if (disposed) return;
+        if (ev.data instanceof ArrayBuffer) {
+          term.write(new Uint8Array(ev.data));
+          return;
+        }
+        if (typeof ev.data === 'string') {
+          if (ev.data.startsWith('{')) {
+            try {
+              const parsed = JSON.parse(ev.data) as { type?: string; code?: number };
+              if (parsed?.type === 'exit') {
+                exitedRef.current = true;
+                setSessionState('exited');
+                term.write(`\r\n\x1b[2m[Process exited with code ${parsed.code ?? 0}]\x1b[0m\r\n`);
+                return;
+              }
+            } catch {
+              // treat as plain output
+            }
+          }
+          term.write(ev.data);
+        }
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        if (disposed || exitedRef.current) return;
+        scheduleReconnect();
+      };
     };
+
+    void connect(tab.ticket, true);
 
     const dataSub = term.onData((data) => {
       sendInput(data);
@@ -618,15 +699,23 @@ function TerminalSessionView({
 
     return () => {
       disposed = true;
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       observer.disconnect();
       dataSub.dispose();
-      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-        ws.close();
+      const activeWs = wsRef.current;
+      if (
+        activeWs &&
+        (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)
+      ) {
+        activeWs.close();
       }
+      wsRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
-      wsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.sessionId, tab.ticket]);
@@ -649,22 +738,41 @@ function TerminalSessionView({
   }, [visible, sendResize]);
 
   return (
-    <div
-      ref={containerRef}
-      data-testid="xterm-container"
-      onContextMenu={(e) => {
-        e.preventDefault();
-        const term = termRef.current;
-        if (term?.hasSelection()) {
-          void navigator.clipboard?.writeText(term.getSelection());
-          term.clearSelection();
-        } else {
-          void navigator.clipboard?.readText().then((txt) => {
-            if (txt) sendInput(txt);
-          });
-        }
-      }}
-      className={visible ? 'w-full h-full p-2 overflow-hidden' : 'hidden'}
-    />
+    <div className={visible ? 'relative w-full h-full' : 'hidden'}>
+      <div
+        ref={containerRef}
+        data-testid="xterm-container"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const term = termRef.current;
+          if (term?.hasSelection()) {
+            void navigator.clipboard?.writeText(term.getSelection());
+            term.clearSelection();
+          } else {
+            void navigator.clipboard?.readText().then((txt) => {
+              if (txt) sendInput(txt);
+            });
+          }
+        }}
+        className="w-full h-full p-2 overflow-hidden"
+      />
+      {(sessionState === 'exited' || sessionState === 'disconnected') && (
+        <div className="absolute bottom-3 right-4 z-20 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-panel/95 border border-strong shadow-elevated text-xs">
+          <span className="text-muted">
+            {sessionState === 'exited' ? 'Process exited' : 'Session disconnected'}
+          </span>
+          {onRestartTab && (
+            <button
+              type="button"
+              data-testid="terminal-restart-btn"
+              onClick={() => void onRestartTab(tab.sessionId, tab.shell as TerminalShell)}
+              className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer transition"
+            >
+              Restart Terminal
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

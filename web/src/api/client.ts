@@ -47,6 +47,7 @@ import type {
   StatusResponse,
   TerminalSessionInfo,
   TerminalShell,
+  TerminalTicketResponse,
   UpdateApplyResponse,
   UpdateCheckResponse,
 } from '../types/api';
@@ -325,11 +326,19 @@ class GitTdApiClient {
     });
   }
 
-  getTerminalWsUrl(sessionId: string, ticket: string): string {
+  async issueTerminalTicket(sessionId: string): Promise<TerminalTicketResponse> {
+    return this.request<TerminalTicketResponse>(
+      `/api/v1/terminal/sessions/${encodeURIComponent(sessionId)}/ticket`,
+      { method: 'POST' },
+    );
+  }
+
+  getTerminalWsUrl(sessionId: string, ticket: string, replay = true): string {
     const proto =
       typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const host = typeof window !== 'undefined' ? window.location.host : '127.0.0.1:47831';
-    return `${proto}//${host}/api/v1/terminal/ws?session_id=${encodeURIComponent(sessionId)}&ticket=${encodeURIComponent(ticket)}`;
+    const replayParam = replay === false ? '&replay=0' : '';
+    return `${proto}//${host}/api/v1/terminal/ws?session_id=${encodeURIComponent(sessionId)}&ticket=${encodeURIComponent(ticket)}${replayParam}`;
   }
 
   // --- Auto-Updater (Desktop only) ---

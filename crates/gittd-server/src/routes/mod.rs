@@ -550,6 +550,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(terminal::create_terminal_session_handler),
         )
         .route(
+            "/terminal/sessions/:id/ticket",
+            post(terminal::issue_terminal_ticket_handler),
+        )
+        .route(
             "/terminal/sessions/:id",
             delete(terminal::close_terminal_session_handler),
         )

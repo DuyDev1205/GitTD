@@ -22,6 +22,7 @@ interface DiffViewerProps {
   repo: string;
   target: { path: string; staged: boolean; commit?: string };
   inline?: boolean;
+  refreshNonce?: number;
   onClose: () => void;
   onStagePatch: (patch: string, unstage: boolean) => Promise<void>;
   onStageFile?: (path: string) => Promise<void>;
@@ -145,6 +146,7 @@ export function DiffViewer({
   repo,
   target,
   inline = false,
+  refreshNonce,
   onClose,
   onStagePatch,
   onStageFile,
@@ -205,6 +207,20 @@ export function DiffViewer({
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repo, target.path, target.staged, target.commit]);
+
+  useEffect(() => {
+    if (!refreshNonce || refreshNonce <= 0 || target.commit) return;
+    let cancelled = false;
+    api
+      .getDiff(repo, target.path, target.staged, target.commit)
+      .then((d) => {
+        if (!cancelled) setDiff(d);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshNonce, repo, target.path, target.staged, target.commit]);
 
   useEffect(() => {
     if (tab === 'blame' && !blame) {

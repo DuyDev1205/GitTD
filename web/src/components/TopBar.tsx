@@ -781,7 +781,7 @@ export const TopBar = memo(function TopBar({
               data-testid="topbar-terminal-btn"
               disabled={!activeRepo}
               onClick={onToggleIntegratedTerminal}
-              title={`Toggle Integrated Terminal (Ctrl+\`) · ${terminalShell}`}
+              title={`Toggle Integrated Terminal (Ctrl+\`) · New Tab (Ctrl+Shift+\`) · ${terminalShell}`}
               className={`h-7 px-2 rounded-l-md flex items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
                 isIntegratedTerminalOpen
                   ? 'bg-emerald-500/15 text-emerald-300'

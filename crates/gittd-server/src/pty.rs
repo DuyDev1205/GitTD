@@ -33,6 +33,8 @@ mod imp {
     type WinHresult = i32;
 
     const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
+    // Required with null std handles so a parent with redirected stdio pipes (Tauri / cargo test)
+    // does not leak its own pipes into the ConPTY child instead of wiring CONIN$/CONOUT$.
     const STARTF_USESTDHANDLES: WinDword = 0x0000_0100;
     const EXTENDED_STARTUPINFO_PRESENT: WinDword = 0x0008_0000;
     const INFINITE: WinDword = 0xFFFF_FFFF;

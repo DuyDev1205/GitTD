@@ -17,7 +17,7 @@ use crate::routes::validate_terminal_dir;
 use crate::state::{generate_session_token, AppState};
 
 const MAX_INITIAL_BUFFER_BYTES: usize = 64 * 1024;
-const TICKET_TTL: Duration = Duration::from_secs(30);
+const TICKET_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub enum TerminalEvent {
@@ -59,6 +59,19 @@ impl TerminalSessionEntry {
             false
         }
     }
+
+    pub fn issue_ticket(&self) -> (Option<String>, Option<i32>) {
+        if let Some(code) = *self.exited_code.lock().expect("exited_code lock") {
+            return (None, Some(code));
+        }
+        let ticket = generate_session_token();
+        let mut guard = self.ticket.lock().expect("terminal ticket lock");
+        *guard = Some(TicketRecord {
+            secret: ticket.clone(),
+            issued_at: Instant::now(),
+        });
+        (Some(ticket), None)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,10 +91,33 @@ pub struct CreateTerminalSessionResponse {
     pub ticket: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct TerminalTicketResponse {
+    pub session_id: String,
+    pub ticket: String,
+    pub exited: bool,
+    pub exit_code: Option<i32>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct TerminalWsQuery {
     pub session_id: String,
     pub ticket: String,
+    #[serde(default)]
+    pub replay: Option<String>,
+}
+
+impl TerminalWsQuery {
+    pub fn replay_enabled(&self) -> bool {
+        !matches!(
+            self.replay
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("0" | "false" | "no" | "off")
+        )
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -139,7 +175,7 @@ pub async fn create_terminal_session_handler(
 
     let session_id = generate_session_id();
     let ticket = generate_session_token();
-    let (events_tx, _) = broadcast::channel::<TerminalEvent>(256);
+    let (events_tx, _) = broadcast::channel::<TerminalEvent>(1024);
 
     let entry = Arc::new(TerminalSessionEntry {
         session_id: session_id.clone(),
@@ -209,6 +245,26 @@ pub async fn create_terminal_session_handler(
     }))
 }
 
+pub async fn issue_terminal_ticket_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Json<TerminalTicketResponse>, ApiError> {
+    let entry = {
+        let sessions = state.terminal_sessions.lock().await;
+        sessions.get(&session_id).cloned()
+    }
+    .ok_or_else(|| ApiError::not_found("terminal session not found"))?;
+
+    let (ticket, exit_code) = entry.issue_ticket();
+    let exited = exit_code.is_some();
+    Ok(Json(TerminalTicketResponse {
+        session_id: entry.session_id.clone(),
+        ticket: ticket.unwrap_or_default(),
+        exited,
+        exit_code,
+    }))
+}
+
 pub async fn terminal_ws_handler(
     State(state): State<Arc<AppState>>,
     Query(q): Query<TerminalWsQuery>,
@@ -226,15 +282,20 @@ pub async fn terminal_ws_handler(
         ));
     }
 
+    let replay = q.replay_enabled();
     let (mut parts, _body) = req.into_parts();
     let ws = WebSocketUpgrade::from_request_parts(&mut parts, &state)
         .await
         .map_err(|e| ApiError::bad_request(format!("websocket upgrade required: {e}")))?;
 
-    Ok(ws.on_upgrade(move |socket| handle_terminal_socket(socket, entry)))
+    Ok(ws.on_upgrade(move |socket| handle_terminal_socket(socket, entry, replay)))
 }
 
-async fn handle_terminal_socket(mut socket: WebSocket, entry: Arc<TerminalSessionEntry>) {
+async fn handle_terminal_socket(
+    mut socket: WebSocket,
+    entry: Arc<TerminalSessionEntry>,
+    replay: bool,
+) {
     let (init_bytes, mut rx, already_exited) = {
         let buf = entry.initial_buffer.lock().expect("initial_buffer lock");
         let rx = entry.events_tx.subscribe();
@@ -242,7 +303,7 @@ async fn handle_terminal_socket(mut socket: WebSocket, entry: Arc<TerminalSessio
         (buf.clone(), rx, exited)
     };
 
-    if !init_bytes.is_empty() && socket.send(Message::Binary(init_bytes)).await.is_err() {
+    if replay && !init_bytes.is_empty() && socket.send(Message::Binary(init_bytes)).await.is_err() {
         return;
     }
 
@@ -251,6 +312,10 @@ async fn handle_terminal_socket(mut socket: WebSocket, entry: Arc<TerminalSessio
         let _ = socket.send(Message::Text(exit_json)).await;
         return;
     }
+
+    let ping_start = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut ping_interval = tokio::time::interval_at(ping_start, Duration::from_secs(20));
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -268,6 +333,11 @@ async fn handle_terminal_socket(mut socket: WebSocket, entry: Arc<TerminalSessio
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = ping_interval.tick() => {
+                if socket.send(Message::Ping(Vec::new())).await.is_err() {
+                    break;
                 }
             }
             msg = socket.recv() => {
@@ -389,5 +459,63 @@ mod tests {
             "expected GITTD_PTY_ALIVE in PTY output, got: {}",
             String::from_utf8_lossy(&captured)
         );
+    }
+
+    #[test]
+    fn issue_ticket_reissues_single_use_tickets_and_respects_exit() {
+        let tmp = TempDir::new().expect("create temp dir");
+        #[cfg(windows)]
+        let shell = "cmd";
+        #[cfg(unix)]
+        let shell = "sh";
+
+        let spawned = PtySession::spawn(tmp.path(), shell, 100, 28).expect("spawn live PTY");
+        let (events_tx, _) = broadcast::channel::<TerminalEvent>(16);
+        let entry = TerminalSessionEntry {
+            session_id: "sess-test".to_string(),
+            title: spawned.title,
+            shell: spawned.shell_label,
+            cwd: tmp.path().to_string_lossy().to_string(),
+            pty: Arc::new(spawned.session),
+            ticket: Mutex::new(None),
+            initial_buffer: Mutex::new(Vec::new()),
+            exited_code: Mutex::new(None),
+            events_tx,
+        };
+
+        let (t1, code1) = entry.issue_ticket();
+        let t1 = t1.expect("live session issues ticket");
+        assert!(code1.is_none());
+        assert!(entry.consume_ticket(&t1));
+        assert!(!entry.consume_ticket(&t1));
+
+        let (t2, code2) = entry.issue_ticket();
+        let t2 = t2.expect("live session re-issues ticket");
+        assert!(code2.is_none());
+        assert_ne!(t1, t2);
+        assert!(entry.consume_ticket(&t2));
+        assert!(!entry.consume_ticket(&t2));
+
+        *entry.exited_code.lock().unwrap() = Some(42);
+        let (t3, code3) = entry.issue_ticket();
+        assert!(t3.is_none());
+        assert_eq!(code3, Some(42));
+
+        entry.pty.kill();
+    }
+
+    #[test]
+    fn terminal_ws_query_replay_flag_parses_strings_and_defaults() {
+        let mk = |replay: Option<&str>| TerminalWsQuery {
+            session_id: "s".to_string(),
+            ticket: "t".to_string(),
+            replay: replay.map(str::to_string),
+        };
+        assert!(mk(None).replay_enabled());
+        assert!(mk(Some("1")).replay_enabled());
+        assert!(mk(Some("true")).replay_enabled());
+        assert!(!mk(Some("0")).replay_enabled());
+        assert!(!mk(Some("false")).replay_enabled());
+        assert!(!mk(Some("no")).replay_enabled());
     }
 }

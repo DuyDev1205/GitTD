@@ -83,6 +83,22 @@ const LEGACY_THEME_MAP: Record<string, ThemeName> = {
   'crisp-light': 'studio-light',
 };
 const PULL_MODES: PullMode[] = ['fast_forward_if_possible', 'fast_forward_only', 'rebase'];
+
+function statusFilesSignature(st: StatusResponse): string {
+  const ser = (arr: StatusResponse['staged']) =>
+    arr
+      .map((f) => `${f.path}:${f.status}`)
+      .sort()
+      .join('|');
+  return [ser(st.staged), ser(st.unstaged), ser(st.untracked), ser(st.conflicted)].join('::');
+}
+
+function stagedSignature(st: StatusResponse): string {
+  return st.staged
+    .map((f) => `${f.path}:${f.status}`)
+    .sort()
+    .join('|');
+}
 const TERMINAL_SHELLS: TerminalShell[] = [
   'auto',
   'wt',
@@ -256,6 +272,14 @@ export function App() {
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [switchingRepo, setSwitchingRepo] = useState(false);
+  const [diffRefreshNonce, setDiffRefreshNonce] = useState(0);
+  const busyActionRef = useRef(busyAction);
+  busyActionRef.current = busyAction;
+  const switchingRepoRef = useRef(switchingRepo);
+  switchingRepoRef.current = switchingRepo;
+  const statusPollInFlightRef = useRef(false);
+  const lastFullRefreshAtRef = useRef<number>(0);
+  const lastFocusPollAtRef = useRef<number>(0);
   const repoCacheRef = useRef<Map<string, RepoViewSnapshot>>(new Map());
   const branchGraphCacheRef = useRef<Map<string, GraphResponse>>(new Map());
   const commitDetailCacheRef = useRef<Map<string, CommitDetailResponse>>(new Map());
@@ -437,6 +461,41 @@ export function App() {
     [notify],
   );
 
+  const handleRestartTerminalTab = useCallback(
+    async (oldSessionId: string, shell?: TerminalShell) => {
+      const existing = terminalTabsRef.current.find((t) => t.sessionId === oldSessionId);
+      if (!existing) return;
+      try {
+        const sess = await api.createTerminalSession(
+          existing.repoPath,
+          shell ?? (existing.shell as TerminalShell) ?? terminalShellRef.current,
+        );
+        const nextTab: IntegratedTerminalTab = {
+          sessionId: sess.session_id,
+          repoPath: existing.repoPath,
+          title: sess.title,
+          shell: sess.shell,
+          ticket: sess.ticket,
+        };
+        setTerminalTabs((prev) => {
+          const idx = prev.findIndex((t) => t.sessionId === oldSessionId);
+          if (idx === -1) return [...prev, nextTab];
+          const copy = [...prev];
+          copy[idx] = nextTab;
+          return copy;
+        });
+        setActiveTerminalTabByRepo((prev) => ({
+          ...prev,
+          [existing.repoPath]: sess.session_id,
+        }));
+        void api.closeTerminalSession(oldSessionId).catch(() => {});
+      } catch (e) {
+        notify('error', e instanceof Error ? e.message : 'Failed to restart terminal session');
+      }
+    },
+    [notify],
+  );
+
   const handleToggleIntegratedTerminal = useCallback(async () => {
     const repo = activeRepoRef.current;
     if (!repo) return;
@@ -587,9 +646,19 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key === ',' && !e.altKey) {
         e.preventDefault();
         setSettingsTab((curr) => (curr ? null : 'general'));
-      } else if ((e.ctrlKey || e.metaKey) && (e.code === 'Backquote' || e.key === '`') && activeRepo) {
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        (e.code === 'Backquote' || e.key === '`' || e.key === '~') &&
+        activeRepo
+      ) {
         e.preventDefault();
-        void handleToggleIntegratedTerminal();
+        if (e.repeat) return;
+        if (e.shiftKey) {
+          void handleCreateTerminalTab();
+        } else {
+          void handleToggleIntegratedTerminal();
+        }
       } else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+') && !e.altKey) {
         e.preventDefault();
         stepUiScale(1);
@@ -648,7 +717,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeRepo, handleToggleIntegratedTerminal, notify, stepUiScale]);
+  }, [activeRepo, handleCreateTerminalTab, handleToggleIntegratedTerminal, notify, stepUiScale]);
 
   const clearRepoViewState = useCallback(() => {
     setSelectedSha(null);
@@ -751,6 +820,7 @@ export function App() {
         includeStatus: wantStatus,
       });
       if (reqSeq !== switchSeqRef.current || repoPath !== activeRepoRef.current) return;
+      lastFullRefreshAtRef.current = Date.now();
 
       const g = snap.graph;
       const rf = snap.refs;
@@ -769,12 +839,14 @@ export function App() {
               untracked: [],
               conflicted: [],
               repo_state: 'clean',
+              head_oid: null,
             }),
             branch: g.head_branch ?? headBranchRef?.name ?? prevSt?.branch ?? null,
             upstream: headBranchRef ? (headBranchRef.upstream ?? null) : (prevSt?.upstream ?? null),
             ahead: headBranchRef?.ahead ?? prevSt?.ahead ?? 0,
             behind: headBranchRef?.behind ?? prevSt?.behind ?? 0,
             repo_state: g.repo_state ?? prevSt?.repo_state ?? 'clean',
+            head_oid: prevSt?.head_oid ?? null,
           };
 
       const secrets = wantStatus
@@ -922,6 +994,119 @@ export function App() {
     return () => window.removeEventListener('gittd:refresh', onRefresh);
   }, [evictRepoDerivedCaches, refreshRepoData]);
 
+  const pollActiveRepoStatus = useCallback(
+    async (opts: { forceFullIfStale?: boolean; refreshOpenDiff?: boolean } = {}) => {
+      const repo = activeRepoRef.current;
+      if (
+        !repo ||
+        document.visibilityState !== 'visible' ||
+        busyActionRef.current ||
+        switchingRepoRef.current ||
+        statusPollInFlightRef.current
+      ) {
+        return;
+      }
+      statusPollInFlightRef.current = true;
+      const seqAtStart = switchSeqRef.current;
+      try {
+        const st = await api.getStatus(repo);
+        if (repo !== activeRepoRef.current || seqAtStart !== switchSeqRef.current) {
+          return;
+        }
+        const prev = statusRef.current;
+        const headChanged =
+          !prev ||
+          st.head_oid !== prev.head_oid ||
+          st.branch !== prev.branch ||
+          st.upstream !== prev.upstream ||
+          st.ahead !== prev.ahead ||
+          st.behind !== prev.behind ||
+          st.repo_state !== prev.repo_state;
+        const filesChanged = !prev || statusFilesSignature(st) !== statusFilesSignature(prev);
+
+        if (
+          headChanged ||
+          (opts.forceFullIfStale && Date.now() - lastFullRefreshAtRef.current > 15_000)
+        ) {
+          if (headChanged || filesChanged) {
+            evictRepoDerivedCaches(repo);
+          }
+          await refreshRepoData(repo, { seq: seqAtStart });
+          if (
+            (filesChanged || opts.refreshOpenDiff) &&
+            diffTargetRef.current &&
+            !diffTargetRef.current.commit
+          ) {
+            setDiffRefreshNonce((n) => n + 1);
+          }
+        } else if (filesChanged) {
+          setStatus(st);
+          const stagedChanged = !prev || stagedSignature(st) !== stagedSignature(prev);
+          const secrets = stagedChanged
+            ? st.staged.length > 0
+              ? await api.scanStaged(repo).catch(() => [])
+              : []
+            : latestStateRef.current.secretFindings;
+          if (repo !== activeRepoRef.current || seqAtStart !== switchSeqRef.current) {
+            return;
+          }
+          if (stagedChanged) {
+            setSecretFindings(secrets);
+          }
+          const cached = repoCacheRef.current.get(repo);
+          if (cached) {
+            repoCacheRef.current.set(repo, {
+              ...cached,
+              status: st,
+              secretFindings: stagedChanged ? secrets : cached.secretFindings,
+            });
+          }
+          if (diffTargetRef.current && !diffTargetRef.current.commit) {
+            setDiffRefreshNonce((n) => n + 1);
+          }
+        } else if (
+          opts.refreshOpenDiff &&
+          diffTargetRef.current &&
+          !diffTargetRef.current.commit
+        ) {
+          setDiffRefreshNonce((n) => n + 1);
+        }
+      } catch {
+        // ignore transient poll errors
+      } finally {
+        statusPollInFlightRef.current = false;
+      }
+    },
+    [evictRepoDerivedCaches, refreshRepoData],
+  );
+
+  useEffect(() => {
+    const triggerFocusPoll = () => {
+      const now = Date.now();
+      if (now - lastFocusPollAtRef.current < 500) return;
+      lastFocusPollAtRef.current = now;
+      void pollActiveRepoStatus({ forceFullIfStale: true, refreshOpenDiff: true });
+    };
+    const onFocus = () => {
+      triggerFocusPoll();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerFocusPoll();
+      }
+    };
+    const intervalId = window.setInterval(() => {
+      void pollActiveRepoStatus({});
+    }, 2500);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [pollActiveRepoStatus]);
+
   const loadAllReposAndActive = useCallback(async () => {
     const r = await api.listRepos();
     setRepos(r.recent);
@@ -967,7 +1152,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.19'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.20'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -1748,7 +1933,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.19');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.20');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -1758,6 +1943,14 @@ export function App() {
         category: 'Repository',
         run: () => {
           void handleToggleIntegratedTerminal();
+        },
+      },
+      {
+        id: 'new-terminal-tab',
+        label: 'New Integrated Terminal Tab (Ctrl+Shift+`)',
+        category: 'Repository',
+        run: () => {
+          void handleCreateTerminalTab();
         },
       },
       {
@@ -2035,7 +2228,7 @@ export function App() {
           switchingRepo && !graph ? 'opacity-70' : 'opacity-100'
         }`}
       >
-        {activeRepo === null ? (
+        {activeRepo === null && (
           <WelcomeScreen
             recentRepos={repos}
             onPickFolderNative={handlePickFolderNative}
@@ -2048,48 +2241,54 @@ export function App() {
             onRemoveRecent={handleCloseRepo}
             onSetRepoAlias={handleSetRepoAlias}
           />
-        ) : (
-          <>
-            {showSidebar && (
-              <>
-                <LeftSidebar
-                  width={sidebarWidth}
-                  repoPath={activeRepo}
-                  refs={refs}
-                  pullRequests={pullRequests}
-                  accounts={accounts}
-                  headBranch={graph?.head_branch ?? status?.branch ?? null}
-                  branchFilter={branchFilter}
-                  onSelectBranchFilter={(b) => {
-                    setDiffTarget(null);
-                    setBranchFilter(b);
-                  }}
-                  onCheckoutBranch={handleCheckout}
-                  onDeleteBranch={handleDeleteBranch}
-                  onMergeBranch={handleMergeBranch}
-                  onApplyStash={handleApplyStash}
-                  onDropStash={handleDropStash}
-                  onDeleteTag={handleDeleteTag}
-                  onOpenCreatePr={handleOpenIntegrationsPulls}
-                  onOpenIntegrations={handleOpenIntegrationsPulls}
-                />
+        )}
+        <div
+          className={
+            activeRepo === null ? 'hidden' : 'flex-1 flex min-h-0 overflow-hidden'
+          }
+        >
+          {activeRepo !== null && showSidebar && (
+            <>
+              <LeftSidebar
+                width={sidebarWidth}
+                repoPath={activeRepo}
+                refs={refs}
+                pullRequests={pullRequests}
+                accounts={accounts}
+                headBranch={graph?.head_branch ?? status?.branch ?? null}
+                branchFilter={branchFilter}
+                onSelectBranchFilter={(b) => {
+                  setDiffTarget(null);
+                  setBranchFilter(b);
+                }}
+                onCheckoutBranch={handleCheckout}
+                onDeleteBranch={handleDeleteBranch}
+                onMergeBranch={handleMergeBranch}
+                onApplyStash={handleApplyStash}
+                onDropStash={handleDropStash}
+                onDeleteTag={handleDeleteTag}
+                onOpenCreatePr={handleOpenIntegrationsPulls}
+                onOpenIntegrations={handleOpenIntegrationsPulls}
+              />
 
-                <div
-                  onMouseDown={() => {
-                    draggingRef.current = 'left';
-                  }}
-                  className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
-                />
-              </>
-            )}
+              <div
+                onMouseDown={() => {
+                  draggingRef.current = 'left';
+                }}
+                className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
+              />
+            </>
+          )}
 
-            <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+            {activeRepo !== null && (
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                {diffTarget && activeRepo ? (
+                {diffTarget ? (
                   <DiffViewer
                     inline
                     repo={activeRepo}
                     target={diffTarget}
+                    refreshNonce={diffRefreshNonce}
                     onClose={() => setDiffTarget(null)}
                     onStagePatch={async (patch, unstage) => {
                       if (unstage) await api.unstage(activeRepo, { patch });
@@ -2149,64 +2348,68 @@ export function App() {
                   />
                 )}
               </div>
-
-              <TerminalPanel
-                isOpen={terminalOpen}
-                repoPath={activeRepo}
-                tabs={terminalTabs}
-                activeTabId={activeTerminalTabByRepo[activeRepo] ?? null}
-                theme={theme}
-                osName={health?.os}
-                onSelectTab={(sid) =>
-                  setActiveTerminalTabByRepo((prev) => ({ ...prev, [activeRepo]: sid }))
-                }
-                onReorderTabs={(ids) => handleReorderTerminalTabs(activeRepo, ids)}
-                onCreateTab={handleCreateTerminalTab}
-                onCloseTab={handleCloseTerminalTab}
-                onMinimize={() => setTerminalOpen(false)}
-                onCloseAllForRepo={() => handleCloseAllTerminalsForRepo(activeRepo)}
-                onOpenExternal={(sh) => void handleOpenTerminal(sh)}
-              />
-            </div>
-
-            {showInspector && (
-              <>
-                <div
-                  onMouseDown={() => {
-                    draggingRef.current = 'right';
-                  }}
-                  className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
-                />
-
-                <RightInspector
-                  width={inspectorWidth}
-                  mode={inspectorMode}
-                  selectedSha={selectedSha}
-                  selectedCommitNode={selectedCommitNode}
-                  activeDiffTarget={diffTarget}
-                  status={status}
-                  commitDetail={commitDetail}
-                  secretFindings={secretFindings}
-                  gpgDefaultEnabled={securityStatus?.gpg_signing_enabled ?? false}
-                  onSwitchToWip={handleSelectWip}
-                  onSelectCommit={handleSelectCommit}
-                  onStageFiles={handleStageFiles}
-                  onStageAll={handleStageAll}
-                  onUnstageFiles={handleUnstageFiles}
-                  onUnstageAll={handleUnstageAll}
-                  onDiscardFiles={handleDiscardFiles}
-                  onCommit={handleCommitSubmit}
-                  onOpenDiff={setDiffTarget}
-                  onOpenFileHistory={setFileHistoryPath}
-                  onRestoreFile={handleRestoreFile}
-                  onOpenConflict={setConflictPath}
-                  onCopySha={handleCopySha}
-                  onAbortOperation={handleAbortOperation}
-                />
-              </>
             )}
-          </>
-        )}
+
+            <TerminalPanel
+              isOpen={terminalOpen && activeRepo !== null}
+              repoPath={activeRepo ?? ''}
+              tabs={terminalTabs}
+              activeTabId={activeRepo ? (activeTerminalTabByRepo[activeRepo] ?? null) : null}
+              theme={theme}
+              osName={health?.os}
+              onSelectTab={(sid) => {
+                if (!activeRepo) return;
+                setActiveTerminalTabByRepo((prev) => ({ ...prev, [activeRepo]: sid }));
+              }}
+              onReorderTabs={(ids) => {
+                if (activeRepo) handleReorderTerminalTabs(activeRepo, ids);
+              }}
+              onCreateTab={handleCreateTerminalTab}
+              onRestartTab={handleRestartTerminalTab}
+              onCloseTab={handleCloseTerminalTab}
+              onMinimize={() => setTerminalOpen(false)}
+              onCloseAllForRepo={() => handleCloseAllTerminalsForRepo(activeRepo ?? undefined)}
+              onOpenExternal={(sh) => void handleOpenTerminal(sh)}
+            />
+          </div>
+
+          {activeRepo !== null && showInspector && (
+            <>
+              <div
+                onMouseDown={() => {
+                  draggingRef.current = 'right';
+                }}
+                className="w-1 bg-transparent hover:bg-cyan-500/60 cursor-col-resize transition shrink-0"
+              />
+
+              <RightInspector
+                width={inspectorWidth}
+                mode={inspectorMode}
+                selectedSha={selectedSha}
+                selectedCommitNode={selectedCommitNode}
+                activeDiffTarget={diffTarget}
+                status={status}
+                commitDetail={commitDetail}
+                secretFindings={secretFindings}
+                gpgDefaultEnabled={securityStatus?.gpg_signing_enabled ?? false}
+                onSwitchToWip={handleSelectWip}
+                onSelectCommit={handleSelectCommit}
+                onStageFiles={handleStageFiles}
+                onStageAll={handleStageAll}
+                onUnstageFiles={handleUnstageFiles}
+                onUnstageAll={handleUnstageAll}
+                onDiscardFiles={handleDiscardFiles}
+                onCommit={handleCommitSubmit}
+                onOpenDiff={setDiffTarget}
+                onOpenFileHistory={setFileHistoryPath}
+                onRestoreFile={handleRestoreFile}
+                onOpenConflict={setConflictPath}
+                onCopySha={handleCopySha}
+                onAbortOperation={handleAbortOperation}
+              />
+            </>
+          )}
+        </div>
       </main>
 
       {/* Bottom Status Bar */}
