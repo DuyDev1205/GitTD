@@ -190,7 +190,7 @@ async fn end_to_end_git_secret_guard_vault_and_audit() {
     assert!(commit_json["sha"].as_str().unwrap().len() >= 7);
 
     // Stage a secret token and confirm Pre-Commit Secret Guard blocks with 409
-    let fake_token = "ghp_TestSecret1234567890abcdefghijklmnop";
+    let fake_token = concat!("ghp_", "TestSecret1234567890", "abcdefghijklmnop");
     std::fs::write(
         repo_dir.join("secrets.env"),
         format!("GITHUB_TOKEN={fake_token}\n"),
@@ -1869,7 +1869,7 @@ async fn changelog_provider_config_generate_export_and_commit_message() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    let fake_gemini_key = "AIzaSyTestSecretKeyValue1234567890XYZ";
+    let fake_gemini_key = concat!("AIza", "SyTestSecretKeyValue", "1234567890XYZ");
     let resp = app
         .clone()
         .oneshot(
@@ -1945,7 +1945,7 @@ async fn changelog_provider_config_generate_export_and_commit_message() {
     }
 
     // Add real page change + injected secret with commit message literally "update"
-    let leaked_pat = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+    let leaked_pat = concat!("ghp_", "1234567890", "abcdefghijklmnopqrstuvwxyz");
     std::fs::write(
         page_dir.join("index.tsx"),
         format!("export function HopDongPage() {{ const k = \"{leaked_pat}\"; return k; }}\n"),

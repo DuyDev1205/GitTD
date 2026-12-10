@@ -1351,7 +1351,7 @@ mod tests {
 
     #[test]
     fn mask_api_key_never_exposes_middle_chars() {
-        let masked = mask_api_key("AIzaSyDummySecretValue1234567890ABCD");
+        let masked = mask_api_key(concat!("AIza", "SyDummySecretValue", "1234567890ABCD"));
         assert_eq!(masked, "AIza…ABCD");
         assert!(!masked.contains("DummySecret"));
         assert_eq!(mask_api_key("short"), "*****");
@@ -1361,7 +1361,7 @@ mod tests {
     fn gemini_api_key_roundtrip_stores_encrypted_and_masks_dto() {
         let tmp = TempDir::new().expect("tempdir");
         let data_dir = tmp.path();
-        let secret = "AIzaSyTestSecretKeyValue1234567890XYZ";
+        let secret = concat!("AIza", "SyTestSecretKeyValue", "1234567890XYZ");
 
         let saved = save_gemini_provider_config(
             data_dir,
@@ -1393,8 +1393,8 @@ mod tests {
         let state = AppState::new(ServerMode::Web, tmp.path().join("data"), "tok".to_string()).await;
         let _ = state;
 
-        let secret_pat = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
-        let secret_gemini = "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q";
+        let secret_pat = concat!("ghp_", "1234567890", "abcdefghijklmnopqrstuvwxyz");
+        let secret_gemini = concat!("AIza", "SyA1b2C3d4E5f6G7h8I9j0", "K1l2M3n4O5p6Q");
         let mut digests = vec![ChangelogDigest {
             repo_path: "/tmp/demo".to_string(),
             repo_name: "demo".to_string(),
