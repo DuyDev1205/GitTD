@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Terminal,
   Unlock,
   X,
@@ -25,6 +26,7 @@ import {
 import { api } from '../api/client';
 import {
   UI_SCALE_OPTIONS,
+  type GeminiProviderConfig,
   type GitConfigResponse,
   type GitConfigScope,
   type GraphNodeStyle,
@@ -43,7 +45,7 @@ import {
 import { ProviderConnectCards } from './ProviderConnectCards';
 import { usePointerReorder } from '../hooks/usePointerReorder';
 
-export type SettingsTab = 'general' | 'gitconfig' | 'connect' | 'shortcuts' | 'security';
+export type SettingsTab = 'general' | 'gitconfig' | 'connect' | 'ai' | 'shortcuts' | 'security';
 
 interface SettingsModalProps {
   initialTab?: SettingsTab;
@@ -79,6 +81,7 @@ interface SettingsModalProps {
   onOpenIntegrations: (tab: 'accounts' | 'repos' | 'pulls' | 'ci') => void;
   onOpenSecurityCenter: () => void;
   onOpenUpdater: () => void;
+  onProviderConfigChanged?: (cfg: GeminiProviderConfig) => void;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
   onClose: () => void;
 }
@@ -149,6 +152,7 @@ export function SettingsModal({
   onOpenIntegrations,
   onOpenSecurityCenter,
   onOpenUpdater,
+  onProviderConfigChanged,
   onNotify,
   onClose,
 }: SettingsModalProps) {
@@ -180,6 +184,35 @@ export function SettingsModal({
 
   // Security Audit Chain
   const [auditChainValid, setAuditChainValid] = useState<boolean | null>(null);
+
+  // AI & Changelog (Gemini)
+  const [geminiCfg, setGeminiCfg] = useState<GeminiProviderConfig | null>(null);
+  const [geminiEnabled, setGeminiEnabled] = useState(true);
+  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
+  const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [availableModels, setAvailableModels] = useState<string[]>([
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-2.5-flash-lite',
+  ]);
+  const [testingGemini, setTestingGemini] = useState(false);
+  const [savingGemini, setSavingGemini] = useState(false);
+  const [geminiTestStatus, setGeminiTestStatus] = useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    api
+      .getChangelogProvider()
+      .then((cfg) => {
+        setGeminiCfg(cfg);
+        setGeminiEnabled(cfg.enabled);
+        setGeminiModel(cfg.model || 'gemini-2.5-flash');
+        onProviderConfigChanged?.(cfg);
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Reorder busy state
   const [reordering, setReordering] = useState(false);
@@ -331,6 +364,20 @@ export function SettingsModal({
             None
           </span>
         ),
+    },
+    {
+      id: 'ai',
+      label: 'AI & Changelog',
+      icon: <Sparkles className="w-4 h-4" />,
+      badge: geminiCfg?.enabled && geminiCfg?.has_api_key ? (
+        <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9.5px] leading-none">
+          Ready
+        </span>
+      ) : (
+        <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[9.5px] leading-none">
+          Setup
+        </span>
+      ),
     },
     { id: 'shortcuts', label: 'Shortcuts & Tabs', icon: <Keyboard className="w-4 h-4" /> },
     { id: 'security', label: 'Security & Updates', icon: <ShieldCheck className="w-4 h-4" /> },
@@ -968,7 +1015,269 @@ export function SettingsModal({
               </div>
             )}
 
-            {/* TAB 4: SHORTCUTS & TABS */}
+            {/* TAB 4: AI & CHANGELOG (GEMINI) */}
+            {tab === 'ai' && (
+              <div className="space-y-6 max-w-2xl">
+                <div>
+                  <h2 className="text-sm font-semibold text-primary">
+                    Google Gemini AI — Auto Changelog &amp; Commit Helper
+                  </h2>
+                  <p className="text-xs text-muted mt-0.5">
+                    Analyze real code diffs (even with generic &quot;update&quot; commit messages) to
+                    write crisp user-facing changelogs and commit summaries.
+                  </p>
+                </div>
+
+                <label className="flex items-center justify-between p-3.5 rounded-xl bg-panel border border-subtle cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold text-primary">Enable Gemini AI</div>
+                    <div className="text-[11px] text-muted">
+                      Use Google Gemini API when available; automatically falls back to offline
+                      diff summarizer if disabled or offline.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={geminiEnabled}
+                    onChange={(e) => setGeminiEnabled(e.target.checked)}
+                    className="accent-emerald-500 w-4 h-4 cursor-pointer"
+                  />
+                </label>
+
+                <div className="p-4 rounded-xl bg-panel border border-subtle space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <div className="text-xs font-semibold text-primary">Gemini API Key</div>
+                      <div className="text-[11px] text-muted">
+                        Stored encrypted in your OS Keychain / vault — never exposed in API responses
+                        or logs.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api.openExternalUrl('https://aistudio.google.com/apikey')
+                      }
+                      className="px-2.5 py-1 rounded-md bg-card border border-subtle hover:border-strong text-[11px] text-cyan-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Get API Key (Google AI Studio)
+                    </button>
+                  </div>
+
+                  {geminiCfg?.has_api_key && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-card border border-subtle text-xs">
+                      <span className="text-secondary">
+                        Saved Key:{' '}
+                        <code className="font-mono text-emerald-300">
+                          {geminiCfg.masked_key || 'AIza…saved'}
+                        </code>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={savingGemini}
+                        onClick={async () => {
+                          setSavingGemini(true);
+                          try {
+                            const updated = await api.saveChangelogProvider({
+                              clear_api_key: true,
+                            });
+                            setGeminiCfg(updated);
+                            onProviderConfigChanged?.(updated);
+                            setGeminiTestStatus(null);
+                            onNotify('info', 'Cleared saved Gemini API key');
+                          } catch (e) {
+                            onNotify(
+                              'error',
+                              e instanceof Error ? e.message : 'Failed to clear API key',
+                            );
+                          } finally {
+                            setSavingGemini(false);
+                          }
+                        }}
+                        className="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] font-medium cursor-pointer"
+                      >
+                        Clear Key
+                      </button>
+                    </div>
+                  )}
+
+                  <input
+                    type="password"
+                    data-testid="gemini-api-key-input"
+                    value={geminiApiKey}
+                    onChange={(e) => setGeminiApiKey(e.target.value)}
+                    placeholder={
+                      geminiCfg?.has_api_key
+                        ? 'Enter new AIza... key to replace existing key'
+                        : 'Paste AIza... Gemini API key'
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-input border border-subtle font-mono text-xs text-primary placeholder:text-muted"
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-muted">Model Preset</span>
+                      <select
+                        value={
+                          Array.from(
+                            new Set([
+                              'gemini-2.5-flash',
+                              'gemini-2.5-pro',
+                              'gemini-2.5-flash-lite',
+                              ...availableModels,
+                            ]),
+                          ).includes(geminiModel)
+                            ? geminiModel
+                            : '__custom__'
+                        }
+                        onChange={(e) => {
+                          if (e.target.value !== '__custom__') {
+                            setGeminiModel(e.target.value);
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-input border border-subtle font-mono text-xs text-primary"
+                      >
+                        {Array.from(
+                          new Set([
+                            'gemini-2.5-flash',
+                            'gemini-2.5-pro',
+                            'gemini-2.5-flash-lite',
+                            ...availableModels,
+                          ]),
+                        ).map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                        <option value="__custom__">Custom model ID...</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-muted">
+                        Model ID (Editable)
+                      </span>
+                      <input
+                        type="text"
+                        value={geminiModel}
+                        onChange={(e) => setGeminiModel(e.target.value)}
+                        placeholder="gemini-2.5-flash"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-input border border-subtle font-mono text-xs text-primary"
+                      />
+                    </label>
+                  </div>
+
+                  {geminiTestStatus && (
+                    <div
+                      className={`px-3 py-2 rounded-lg border text-xs flex items-center gap-2 ${
+                        geminiTestStatus.ok
+                          ? 'bg-emerald-500/10 border-emerald-400/35 text-emerald-300'
+                          : 'bg-rose-500/10 border-rose-400/35 text-rose-300'
+                      }`}
+                    >
+                      {geminiTestStatus.ok ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{geminiTestStatus.text}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 pt-1 flex-wrap">
+                    <button
+                      type="button"
+                      data-testid="gemini-test-btn"
+                      disabled={testingGemini}
+                      onClick={async () => {
+                        setTestingGemini(true);
+                        setGeminiTestStatus(null);
+                        try {
+                          const res = await api.testChangelogProvider(
+                            geminiApiKey.trim() || undefined,
+                          );
+                          if (res.ok) {
+                            if (res.models?.length) {
+                              setAvailableModels((prev) =>
+                                Array.from(new Set([...prev, ...res.models])),
+                              );
+                            }
+                            setGeminiTestStatus({
+                              ok: true,
+                              text: `Connected! Found ${res.models?.length ?? 0} Gemini models.`,
+                            });
+                          } else {
+                            setGeminiTestStatus({
+                              ok: false,
+                              text: res.error || 'Gemini connection test failed',
+                            });
+                          }
+                        } catch (e) {
+                          setGeminiTestStatus({
+                            ok: false,
+                            text: e instanceof Error ? e.message : 'Test failed',
+                          });
+                        } finally {
+                          setTestingGemini(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-card border border-subtle hover:border-strong text-xs font-medium text-cyan-300 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${testingGemini ? 'animate-spin' : ''}`} />
+                      <span>{testingGemini ? 'Testing...' : 'Test Connection'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="gemini-save-btn"
+                      disabled={savingGemini}
+                      onClick={async () => {
+                        setSavingGemini(true);
+                        try {
+                          const updated = await api.saveChangelogProvider({
+                            enabled: geminiEnabled,
+                            model: geminiModel.trim() || 'gemini-2.5-flash',
+                            ...(geminiApiKey.trim() ? { api_key: geminiApiKey.trim() } : {}),
+                          });
+                          setGeminiCfg(updated);
+                          setGeminiApiKey('');
+                          onProviderConfigChanged?.(updated);
+                          onNotify('success', 'Saved Gemini AI settings');
+                        } catch (e) {
+                          onNotify(
+                            'error',
+                            e instanceof Error ? e.message : 'Failed to save Gemini settings',
+                          );
+                        } finally {
+                          setSavingGemini(false);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{savingGemini ? 'Saving...' : 'Save Gemini Settings'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-emerald-500/8 border border-emerald-400/25 flex items-start gap-2.5 text-xs">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 text-secondary leading-relaxed">
+                    <div className="font-semibold text-emerald-300">
+                      Automatic Secret Guard Redaction
+                    </div>
+                    <p className="text-[11px]">
+                      Before any git diff or commit text is sent to Google Gemini, Git TD locally
+                      scrubs API keys, GitHub/GitLab tokens, database passwords, and PEM private keys
+                      with <code className="font-mono">[REDACTED_SECRET]</code>.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 5: SHORTCUTS & TABS */}
             {tab === 'shortcuts' && (
               <div className="space-y-6 max-w-3xl">
                 <div>

@@ -1829,3 +1829,318 @@ async fn integrated_terminal_sessions_and_ws_security_guards() {
     let deleted = read_json(resp).await;
     assert_eq!(deleted["ok"], true);
 }
+
+#[tokio::test]
+async fn changelog_provider_config_generate_export_and_commit_message() {
+    let (app, token, tmp) = setup_test_app().await;
+    let repo_dir = tmp.path().join("fairvalue-webapp");
+    let repo_str = repo_dir.to_string_lossy().into_owned();
+
+    // Initialize repository
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/repos/init")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "path": repo_str, "default_branch": "main" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 1. Provider endpoint requires Bearer auth and never returns raw key
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/changelog/provider")
+                .header(header::HOST, "127.0.0.1:3141")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let fake_gemini_key = "AIzaSyTestSecretKeyValue1234567890XYZ";
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/changelog/provider")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "enabled": true,
+                        "model": "gemini-2.5-flash",
+                        "api_key": fake_gemini_key
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let saved_provider = read_json(resp).await;
+    assert_eq!(saved_provider["model"], "gemini-2.5-flash");
+    assert!(!saved_provider.to_string().contains(fake_gemini_key));
+    #[cfg(windows)]
+    {
+        assert_eq!(saved_provider["has_api_key"], true);
+        assert_eq!(saved_provider["masked_key"], "AIza…0XYZ");
+    }
+
+    // Clear key before offline tests
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/changelog/provider")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "clear_api_key": true }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cleared_provider = read_json(resp).await;
+    assert_eq!(cleared_provider["has_api_key"], false);
+
+    // 2. Seed Fair Value CHANGELOG.md with multi-line <!-- ... --> comment + same-day heading
+    let today = chrono::Utc::now().format("%Y.%m.%d").to_string();
+    let webapp_dir = repo_dir.join("reactjs_webapp");
+    let page_dir = webapp_dir.join("src").join("pages").join("hop-dong-ban-hang");
+    std::fs::create_dir_all(&page_dir).unwrap();
+    let initial_changelog = format!(
+        "# Có gì mới\n\n<!--\n  Giữ nguyên comment hướng dẫn đầu file\n-->\n\n## {today} — Bản cập nhật sáng\n\n### Mới\n- **Tổng quan:** Thêm biểu đồ doanh thu.\n"
+    );
+    std::fs::write(webapp_dir.join("CHANGELOG.md"), &initial_changelog).unwrap();
+
+    for args in [
+        vec!["config", "user.name", "GitTD Tester"],
+        vec!["config", "user.email", "tester@gittd.local"],
+        vec!["add", "."],
+        vec!["commit", "-m", "update"],
+    ] {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+
+    // Add real page change + injected secret with commit message literally "update"
+    let leaked_pat = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+    std::fs::write(
+        page_dir.join("index.tsx"),
+        format!("export function HopDongPage() {{ const k = \"{leaked_pat}\"; return k; }}\n"),
+    )
+    .unwrap();
+    for args in [vec!["add", "."], vec!["commit", "-m", "update"]] {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+
+    let enc_repo: String = url::form_urlencoded::byte_serialize(repo_str.as_bytes()).collect();
+
+    // 3. Auto-detect target_file = reactjs_webapp/CHANGELOG.md
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/changelog/config?repo={enc_repo}"))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cfg = read_json(resp).await;
+    assert_eq!(cfg["target_file"], "reactjs_webapp/CHANGELOG.md");
+
+    // 4. Generate offline changelog on commits with "update" message and verify secret redaction
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/changelog/generate")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "repo": repo_str,
+                        "scope": { "kind": "last_n_commits", "count": 1, "include_wip": false },
+                        "preset": "fairvalue",
+                        "language": "vi",
+                        "engine": "offline",
+                        "save_entry": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let generated = read_json(resp).await;
+    assert_eq!(generated["engine_used"], "offline");
+    assert!(generated["entry"]["redacted_secrets"].as_u64().unwrap() >= 1);
+    assert!(!generated.to_string().contains(leaked_pat));
+    let entry_id = generated["entry"]["id"].as_str().unwrap().to_string();
+
+    // 5. Export & smart same-day merge preserves <!-- ... --> comment and old bullet; blocks traversal
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/changelog/export")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "repo": repo_str,
+                        "markdown": format!("## {today} — Hợp đồng bán hàng\n\n### Mới\n- **Hợp đồng bán hàng:** Thêm màn hình quản lý **hợp đồng** mới.\n"),
+                        "merge_same_day": true,
+                        "preset": "fairvalue",
+                        "entry_id": entry_id,
+                        "update_checkpoint": true,
+                        "head_sha": generated["entry"]["head_sha"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let exported = read_json(resp).await;
+    assert_eq!(exported["target_file"], "reactjs_webapp/CHANGELOG.md");
+    assert_eq!(exported["merged_same_day"], true);
+    let disk_md = std::fs::read_to_string(webapp_dir.join("CHANGELOG.md")).unwrap();
+    assert!(disk_md.contains("Giữ nguyên comment hướng dẫn đầu file"));
+    assert!(disk_md.contains("Thêm biểu đồ doanh thu."));
+    assert!(disk_md.contains("Thêm màn hình quản lý **hợp đồng** mới."));
+
+    // Path traversal blocked -> 400
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/changelog/export")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "repo": repo_str,
+                        "markdown": "## Test\n",
+                        "target_file": "../../escape.md"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 6. Entries list & delete
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/changelog/entries?repo={enc_repo}"))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let entries = read_json(resp).await;
+    assert_eq!(entries.as_array().unwrap().len(), 1);
+    assert_eq!(entries[0]["exported_to"], "reactjs_webapp/CHANGELOG.md");
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!(
+                    "/api/v1/changelog/entries/{entry_id}?repo={enc_repo}"
+                ))
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 7. Commit message suggestion from staged diff
+    std::fs::write(
+        page_dir.join("detail.tsx"),
+        "export const Detail = () => <div>Detail</div>;\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new("git")
+        .current_dir(&repo_dir)
+        .args(["add", "."])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/changelog/commit-message")
+                .header(header::HOST, "127.0.0.1:3141")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "repo": repo_str,
+                        "language": "vi",
+                        "engine": "offline"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let suggested = read_json(resp).await;
+    let summary = suggested["summary"].as_str().unwrap();
+    assert!(!summary.is_empty() && summary.chars().count() <= 72);
+    assert_eq!(suggested["engine_used"], "offline");
+}

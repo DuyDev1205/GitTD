@@ -1,5 +1,6 @@
 #![allow(clippy::result_large_err)]
 
+pub mod changelog;
 pub mod conflict;
 pub mod diff;
 pub mod error;
@@ -8,6 +9,11 @@ pub mod layout;
 pub mod ops;
 pub mod repo;
 
+pub use changelog::{
+    extract_changelog_digest, extract_commit_message_digest, infer_module_name,
+    is_noisy_changelog_file, merge_into_changelog_markdown, suggest_commit_message_offline,
+    summarize_digests_offline, ChangelogDigest, ChangelogFileDigest, ChangelogScope,
+};
 pub use conflict::{get_file_conflicts, parse_conflicts, resolve_conflict, ConflictBlock, ConflictFile};
 pub use diff::{
     parse_diff_output, parse_hunk_header, parse_single_file_diff, synthesize_untracked_diff,

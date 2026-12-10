@@ -624,3 +624,89 @@ export interface TerminalTicketResponse {
 
 export const UI_SCALE_OPTIONS = [0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.25] as const;
 export type UiScale = (typeof UI_SCALE_OPTIONS)[number];
+
+export type ChangelogScope =
+  | { kind: 'wip' }
+  | { kind: 'today'; include_wip?: boolean }
+  | { kind: 'since_commit'; base: string; include_wip?: boolean }
+  | { kind: 'last_n_commits'; count: number; include_wip?: boolean }
+  | { kind: 'range'; base: string; head: string };
+
+export type ChangelogPreset =
+  | 'fairvalue'
+  | 'team_update'
+  | 'keep_a_changelog'
+  | 'pr_description';
+
+export type ChangelogLanguage = 'vi' | 'en';
+export type ChangelogEngine = 'auto' | 'gemini' | 'offline';
+
+export interface GeminiProviderConfig {
+  enabled: boolean;
+  model: string;
+  has_api_key: boolean;
+  masked_key?: string | null;
+}
+
+export interface GeminiTestResponse {
+  ok: boolean;
+  models: string[];
+  error?: string | null;
+}
+
+export interface RepoChangelogConfig {
+  enabled: boolean;
+  auto_on_commit: boolean;
+  auto_on_push: boolean;
+  preset: ChangelogPreset;
+  language: ChangelogLanguage;
+  target_file: string;
+  merge_same_day: boolean;
+  auto_write_file: boolean;
+  extra_repos: string[];
+  ignore_patterns: string[];
+  custom_instructions: string;
+  last_checkpoint_sha?: string | null;
+}
+
+export interface ChangelogEntry {
+  id: string;
+  created_at: string;
+  repo_path: string;
+  extra_repos: string[];
+  scope_label: string;
+  engine: string;
+  preset: string;
+  language: string;
+  title: string;
+  markdown: string;
+  redacted_secrets: number;
+  files_changed: number;
+  additions: number;
+  deletions: number;
+  base_sha?: string | null;
+  head_sha?: string | null;
+  exported_to?: string | null;
+}
+
+export interface ChangelogGenerateResponse {
+  entry: ChangelogEntry;
+  fallback_reason?: string | null;
+  exported_path?: string | null;
+}
+
+export interface ChangelogExportResponse {
+  ok: boolean;
+  target_file: string;
+  full_path: string;
+  merged_same_day: boolean;
+  bytes_written: number;
+}
+
+export interface CommitMessageSuggestionResponse {
+  summary: string;
+  description: string;
+  engine_used: string;
+  redacted_secrets: number;
+  fallback_reason?: string | null;
+}

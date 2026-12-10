@@ -19,6 +19,7 @@ import {
   type TauriUpdateProgress,
 } from './api/tauriUpdater';
 import { CommitGraph, DEFAULT_GRAPH_PREFS } from './components/CommitGraph';
+import { ChangelogModal } from './components/ChangelogModal';
 import { ConflictResolver } from './components/ConflictResolver';
 import { DiffViewer } from './components/DiffViewer';
 import { IntegrationsHub } from './components/IntegrationsHub';
@@ -44,6 +45,7 @@ import {
   UI_SCALE_OPTIONS,
   type AppMode,
   type CommitDetailResponse,
+  type GeminiProviderConfig,
   type GraphPrefs,
   type GraphResponse,
   type HealthResponse,
@@ -52,6 +54,7 @@ import {
   type PullRequest,
   type PushRejectedInfo,
   type RefsResponse,
+  type RepoChangelogConfig,
   type RepoSummary,
   type SecretFinding,
   type SecurityStatusResponse,
@@ -255,7 +258,10 @@ export function App() {
   const [showSecurity, setShowSecurity] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showReflog, setShowReflog] = useState(false);
+  const [showChangelog, setShowChangelog] = useState(false);
   const [showUpdates, setShowUpdates] = useState(false);
+  const [geminiProvider, setGeminiProvider] = useState<GeminiProviderConfig | null>(null);
+  const [repoChangelogConfig, setRepoChangelogConfig] = useState<RepoChangelogConfig | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<TauriUpdateProgress | null>(null);
@@ -334,6 +340,7 @@ export function App() {
       showSecurity ||
       showUpdates ||
       showReflog ||
+      showChangelog ||
       compareTarget ||
       fileHistoryPath ||
       conflictPath ||
@@ -748,14 +755,16 @@ export function App() {
   );
 
   const refreshGlobal = useCallback(async () => {
-    const [sec, accs, keys] = await Promise.all([
+    const [sec, accs, keys, gem] = await Promise.all([
       api.getSecurityStatus().catch(() => null),
       api.listAccounts().catch(() => []),
       api.listSshKeys().catch(() => []),
+      api.getChangelogProvider().catch(() => null),
     ]);
     if (sec) setSecurityStatus(sec);
     setAccounts(accs);
     setSshKeys(keys);
+    if (gem) setGeminiProvider(gem);
 
     if (accs[0]) {
       api
@@ -1152,7 +1161,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.20'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.21'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -1925,6 +1934,25 @@ export function App() {
     [runGitAction],
   );
 
+  useEffect(() => {
+    if (!activeRepo || booting) {
+      setRepoChangelogConfig(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getChangelogConfig(activeRepo)
+      .then((cfg) => {
+        if (!cancelled) setRepoChangelogConfig(cfg);
+      })
+      .catch(() => {
+        if (!cancelled) setRepoChangelogConfig(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRepo, booting]);
+
   const selectedCommitNode = useMemo(
     () => (selectedSha && graph ? graph.nodes.find((n) => n.sha === selectedSha) ?? null : null),
     [graph, selectedSha],
@@ -1933,7 +1961,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.20');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.21');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -1952,6 +1980,12 @@ export function App() {
         run: () => {
           void handleCreateTerminalTab();
         },
+      },
+      {
+        id: 'changelog',
+        label: 'Open Auto Changelog (Gemini AI)',
+        category: 'Repository',
+        run: () => setShowChangelog(true),
       },
       {
         id: 'external-terminal',
@@ -2194,6 +2228,8 @@ export function App() {
         onOpenIntegrations={handleOpenIntegrationsAccounts}
         onOpenSecurity={handleOpenSecurity}
         onOpenReflog={handleOpenReflog}
+        onOpenChangelog={() => setShowChangelog(true)}
+        autoChangelogEnabled={!!repoChangelogConfig?.enabled}
         onOpenSettings={handleOpenSettings}
         onCycleTheme={cycleTheme}
         terminalShell={terminalShell}
@@ -2406,6 +2442,27 @@ export function App() {
                 onOpenConflict={setConflictPath}
                 onCopySha={handleCopySha}
                 onAbortOperation={handleAbortOperation}
+                onGenerateCommitMessage={async () => {
+                  const repo = activeRepoRef.current;
+                  if (!repo) return null;
+                  try {
+                    const res = await api.generateCommitMessage({
+                      repo,
+                      language: repoChangelogConfig?.language ?? 'vi',
+                      engine: 'auto',
+                    });
+                    if (res.fallback_reason) {
+                      notify('info', `Offline commit suggestion (${res.fallback_reason})`);
+                    }
+                    return { summary: res.summary, description: res.description };
+                  } catch (e) {
+                    notify(
+                      'error',
+                      e instanceof Error ? e.message : 'Failed to generate commit message',
+                    );
+                    return null;
+                  }
+                }}
               />
             </>
           )}
@@ -2618,8 +2675,26 @@ export function App() {
             setShowUpdates(true);
             checkUpdates(false);
           }}
+          onProviderConfigChanged={setGeminiProvider}
           onNotify={notify}
           onClose={() => setSettingsTab(null)}
+        />
+      )}
+
+      {showChangelog && activeRepo && (
+        <ChangelogModal
+          repo={activeRepo}
+          repos={repos}
+          headSha={graph?.head_sha ?? status?.head_oid ?? null}
+          providerConfig={geminiProvider}
+          initialConfig={repoChangelogConfig}
+          onConfigChanged={setRepoChangelogConfig}
+          onOpenAiSettings={() => {
+            setShowChangelog(false);
+            setSettingsTab('ai');
+          }}
+          onNotify={notify}
+          onClose={() => setShowChangelog(false)}
         />
       )}
 

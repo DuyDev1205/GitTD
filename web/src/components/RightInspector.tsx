@@ -67,6 +67,7 @@ interface RightInspectorProps {
   onOpenConflict: (path: string) => void;
   onCopySha: (sha: string) => void;
   onAbortOperation: (op: string) => void;
+  onGenerateCommitMessage?: () => Promise<{ summary: string; description: string } | null>;
 }
 
 const CONVENTIONAL_CHIPS = ['feat', 'fix', 'sec', 'refactor', 'docs', 'chore'];
@@ -147,12 +148,14 @@ export const RightInspector = memo(function RightInspector({
   onOpenConflict,
   onCopySha,
   onAbortOperation,
+  onGenerateCommitMessage,
 }: RightInspectorProps) {
   const [summary, setSummary] = useState('');
   const [description, setDescription] = useState('');
   const [amend, setAmend] = useState(false);
   const [sign, setSign] = useState(gpgDefaultEnabled);
   const [committing, setCommitting] = useState(false);
+  const [generatingMsg, setGeneratingMsg] = useState(false);
   const [confirmOverride, setConfirmOverride] = useState(false);
   const [showRawGpg, setShowRawGpg] = useState(false);
   const [fileViewMode, setFileViewMode] = useState<'path' | 'tree'>(() =>
@@ -817,6 +820,32 @@ export const RightInspector = memo(function RightInspector({
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-xs font-semibold text-primary">Commit Message</span>
             <div className="flex items-center gap-1 flex-wrap">
+              {onGenerateCommitMessage && (
+                <button
+                  type="button"
+                  data-testid="ai-commit-msg-btn"
+                  disabled={
+                    generatingMsg || (stagedList.length === 0 && unstagedAll.length === 0)
+                  }
+                  onClick={async () => {
+                    setGeneratingMsg(true);
+                    try {
+                      const res = await onGenerateCommitMessage();
+                      if (res) {
+                        setSummary(res.summary);
+                        setDescription(res.description);
+                      }
+                    } finally {
+                      setGeneratingMsg(false);
+                    }
+                  }}
+                  title="Generate Commit Message from Git Diff (AI / Offline)"
+                  className="text-xs font-medium px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/40 hover:bg-emerald-500/25 disabled:opacity-35 text-emerald-300 flex items-center gap-1 transition cursor-pointer"
+                >
+                  <Sparkles className={`w-3 h-3 ${generatingMsg ? 'animate-spin' : ''}`} />
+                  <span>{generatingMsg ? '...' : 'AI'}</span>
+                </button>
+              )}
               {CONVENTIONAL_CHIPS.map((prefix) => (
                 <button
                   key={prefix}

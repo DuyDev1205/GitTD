@@ -96,6 +96,8 @@ interface TopBarProps {
   onOpenIntegrations: () => void;
   onOpenSecurity: () => void;
   onOpenReflog: () => void;
+  onOpenChangelog: () => void;
+  autoChangelogEnabled?: boolean;
   onOpenSettings: () => void;
   onCycleTheme: () => void;
   terminalShell: TerminalShell;
@@ -159,6 +161,8 @@ export const TopBar = memo(function TopBar({
   onOpenIntegrations,
   onOpenSecurity,
   onOpenReflog,
+  onOpenChangelog,
+  autoChangelogEnabled,
   onOpenSettings,
   onCycleTheme,
   terminalShell,
@@ -867,6 +871,21 @@ export const TopBar = memo(function TopBar({
             onClick={onOpenReflog}
             disabled={!activeRepo}
           />
+
+          <button
+            type="button"
+            data-testid="topbar-changelog-btn"
+            disabled={!activeRepo}
+            onClick={onOpenChangelog}
+            title="Auto Changelog & Gemini AI Summary"
+            className="h-7 px-2 rounded-md flex items-center gap-1.5 text-xs font-medium text-secondary hover:text-primary hover:bg-hover disabled:opacity-35 transition cursor-pointer shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="hidden lg:inline">Changelog</span>
+            {autoChangelogEnabled && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+            )}
+          </button>
         </div>
 
         {/* Right: Sidebar/Inspector Toggles, ⌘K Command, ? Shortcuts */}

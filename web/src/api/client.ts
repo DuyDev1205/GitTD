@@ -6,9 +6,17 @@ import type {
   BrowserOAuthStartResponse,
   BrowserOAuthStatusResponse,
   BrowseResponse,
+  ChangelogEngine,
+  ChangelogEntry,
+  ChangelogExportResponse,
+  ChangelogGenerateResponse,
+  ChangelogLanguage,
+  ChangelogPreset,
+  ChangelogScope,
   CiCheck,
   CommitActionResponse,
   CommitDetailResponse,
+  CommitMessageSuggestionResponse,
   CommitNode,
   CompareResponse,
   ConflictFileResponse,
@@ -16,6 +24,8 @@ import type {
   DeviceCodeStart,
   DiffResponse,
   FileHistoryResponse,
+  GeminiProviderConfig,
+  GeminiTestResponse,
   GitConfigResponse,
   GitConfigScope,
   GpgKeyItem,
@@ -38,6 +48,7 @@ import type {
   ReflogResponse,
   RefsResponse,
   RemoteRepo,
+  RepoChangelogConfig,
   RepoSnapshotResponse,
   RepoSummary,
   ReposResponse,
@@ -957,6 +968,105 @@ class GitTdApiClient {
     await this.request(`/api/v1/providers/${encodeURIComponent(accountId)}/ssh-keys`, {
       method: 'POST',
       body: JSON.stringify({ title, key }),
+    });
+  }
+
+  // --- Auto Changelog & Gemini AI ---
+
+  async getChangelogProvider(): Promise<GeminiProviderConfig> {
+    return this.request<GeminiProviderConfig>('/api/v1/changelog/provider');
+  }
+
+  async saveChangelogProvider(req: {
+    enabled?: boolean;
+    model?: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+  }): Promise<GeminiProviderConfig> {
+    return this.request<GeminiProviderConfig>('/api/v1/changelog/provider', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  async testChangelogProvider(api_key?: string): Promise<GeminiTestResponse> {
+    return this.request<GeminiTestResponse>('/api/v1/changelog/provider/test', {
+      method: 'POST',
+      body: JSON.stringify({ api_key }),
+    });
+  }
+
+  async getChangelogConfig(repo: string): Promise<RepoChangelogConfig> {
+    return this.request<RepoChangelogConfig>(
+      `/api/v1/changelog/config?repo=${encodeURIComponent(repo)}`,
+    );
+  }
+
+  async saveChangelogConfig(
+    repo: string,
+    config: RepoChangelogConfig,
+  ): Promise<RepoChangelogConfig> {
+    return this.request<RepoChangelogConfig>('/api/v1/changelog/config', {
+      method: 'POST',
+      body: JSON.stringify({ repo, config }),
+    });
+  }
+
+  async generateChangelog(req: {
+    repo: string;
+    extra_repos?: string[];
+    scope: ChangelogScope;
+    preset?: ChangelogPreset;
+    language?: ChangelogLanguage;
+    engine?: ChangelogEngine;
+    save_entry?: boolean;
+    update_checkpoint?: boolean;
+    custom_instructions?: string;
+  }): Promise<ChangelogGenerateResponse> {
+    return this.request<ChangelogGenerateResponse>('/api/v1/changelog/generate', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  async listChangelogEntries(repo: string): Promise<ChangelogEntry[]> {
+    const res = await this.request<{ entries: ChangelogEntry[] } | ChangelogEntry[]>(
+      `/api/v1/changelog/entries?repo=${encodeURIComponent(repo)}`,
+    );
+    return Array.isArray(res) ? res : res.entries ?? [];
+  }
+
+  async deleteChangelogEntry(repo: string, id: string): Promise<void> {
+    await this.request(
+      `/api/v1/changelog/entries/${encodeURIComponent(id)}?repo=${encodeURIComponent(repo)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async exportChangelog(req: {
+    repo: string;
+    markdown: string;
+    target_file?: string;
+    merge_same_day?: boolean;
+    preset?: ChangelogPreset;
+    entry_id?: string;
+    update_checkpoint?: boolean;
+    head_sha?: string;
+  }): Promise<ChangelogExportResponse> {
+    return this.request<ChangelogExportResponse>('/api/v1/changelog/export', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  async generateCommitMessage(req: {
+    repo: string;
+    language?: ChangelogLanguage;
+    engine?: ChangelogEngine;
+  }): Promise<CommitMessageSuggestionResponse> {
+    return this.request<CommitMessageSuggestionResponse>('/api/v1/changelog/commit-message', {
+      method: 'POST',
+      body: JSON.stringify(req),
     });
   }
 }

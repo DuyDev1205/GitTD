@@ -28,8 +28,8 @@ pub use sanitize::{
     EphemeralHttpAuth,
 };
 pub use scanner::{
-    redact_secret, scan_file_content, scan_staged_git_diff, scan_text, scan_unified_diff,
-    shannon_entropy, ScanReport, SecretFinding, Severity,
+    redact_secret, redact_secrets_in_text, scan_file_content, scan_staged_git_diff, scan_text,
+    scan_unified_diff, shannon_entropy, ScanReport, SecretFinding, Severity,
 };
 pub use ssh::{
     compute_public_key_fingerprint, default_ssh_dir, fingerprint_via_ssh_keygen,

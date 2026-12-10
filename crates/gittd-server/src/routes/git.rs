@@ -868,6 +868,12 @@ pub async fn commit_handler(
         );
     }
 
+    crate::changelog::maybe_spawn_auto_changelog(
+        Arc::clone(&state),
+        repo_path,
+        crate::changelog::AutoTrigger::Commit,
+    );
+
     Ok(Json(CommitActionResponseDto {
         sha: result.sha,
         secret_warnings: if findings_dto.is_empty() {
@@ -1184,6 +1190,13 @@ pub async fn remote_pull_and_push_handler(
         "success",
         &res.summary,
     );
+    if res.pushed {
+        crate::changelog::maybe_spawn_auto_changelog(
+            Arc::clone(&state),
+            repo_path,
+            crate::changelog::AutoTrigger::Push,
+        );
+    }
     Ok(Json(PullAndPushResponseDto {
         ok: true,
         fast_forwarded: res.pull.fast_forwarded,
@@ -1233,6 +1246,11 @@ pub async fn remote_push_handler(
         } else {
             "Pushed commits to remote"
         },
+    );
+    crate::changelog::maybe_spawn_auto_changelog(
+        Arc::clone(&state),
+        repo_path,
+        crate::changelog::AutoTrigger::Push,
     );
     Ok(Json(OkResponse { ok: true }))
 }

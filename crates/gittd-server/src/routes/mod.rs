@@ -1,3 +1,4 @@
+pub mod changelog;
 pub mod git;
 pub mod providers;
 pub mod repos;
@@ -571,6 +572,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Auto-Updater
         .route("/update/check", get(update_check_handler))
         .route("/update/apply", post(update_apply_handler))
+        // Auto Changelog & AI Commit Message
+        .route("/changelog/provider", get(changelog::get_provider_handler).post(changelog::save_provider_handler))
+        .route("/changelog/provider/test", post(changelog::test_provider_handler))
+        .route("/changelog/config", get(changelog::get_config_handler).post(changelog::save_config_handler))
+        .route("/changelog/generate", post(changelog::generate_handler))
+        .route("/changelog/entries", get(changelog::list_entries_handler))
+        .route("/changelog/entries/:id", delete(changelog::delete_entry_handler))
+        .route("/changelog/export", post(changelog::export_handler))
+        .route("/changelog/commit-message", post(changelog::commit_message_handler))
         // Git graph, inspection & staging
         .route("/git/graph", get(git::graph_handler))
         .route("/git/status", get(git::status_handler))

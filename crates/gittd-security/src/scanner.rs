@@ -183,8 +183,8 @@ fn compiled_rules() -> &'static Vec<SecretRule> {
             ),
             (
                 "google-api-key",
-                "Google API Key",
-                Severity::High,
+                "Google / Gemini API Key",
+                Severity::Critical,
                 r"\bAIza[0-9A-Za-z\-_]{35}\b",
                 0,
             ),
@@ -542,6 +542,110 @@ fn scan_line(
     }
 }
 
+fn pem_private_key_block_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        )
+        .expect("PEM private key block regex must compile")
+    })
+}
+
+/// Scrub full PEM private key blocks and all matched secret spans from arbitrary text
+/// (for example, git diffs before sending to an external LLM).
+///
+/// Returns `(redacted_text, redaction_count)` and is safe on arbitrary multi-byte UTF-8 text.
+pub fn redact_secrets_in_text(input: &str) -> (String, usize) {
+    if input.is_empty() {
+        return (String::new(), 0);
+    }
+
+    let mut count = 0usize;
+
+    // 1. Scrub complete PEM private key blocks first.
+    let pem_re = pem_private_key_block_regex();
+    let mut after_pem = String::with_capacity(input.len());
+    let mut last = 0usize;
+    for m in pem_re.find_iter(input) {
+        if input.is_char_boundary(last) && input.is_char_boundary(m.start()) {
+            after_pem.push_str(&input[last..m.start()]);
+            after_pem.push_str("[REDACTED_PRIVATE_KEY]");
+            last = m.end();
+            count += 1;
+        }
+    }
+    if last == 0 {
+        after_pem.push_str(input);
+    } else if input.is_char_boundary(last) {
+        after_pem.push_str(&input[last..]);
+    }
+
+    // 2. Collect all non-placeholder secret_group spans across compiled_rules().
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for rule in compiled_rules() {
+        for caps in rule.regex.captures_iter(&after_pem) {
+            if rule.id == "openai-api-key" {
+                if let Some(m) = caps.get(0) {
+                    if m.as_str().starts_with("sk-ant-") {
+                        continue;
+                    }
+                }
+            }
+            let Some(target) = caps.get(rule.secret_group) else {
+                continue;
+            };
+            let s = target.start();
+            let e = target.end();
+            if s >= e
+                || !after_pem.is_char_boundary(s)
+                || !after_pem.is_char_boundary(e)
+                || is_likely_placeholder(target.as_str())
+            {
+                continue;
+            }
+            spans.push((s, e));
+        }
+    }
+
+    if spans.is_empty() {
+        return (after_pem, count);
+    }
+
+    spans.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (s, e) in spans {
+        if let Some((_, last_e)) = merged.last_mut() {
+            if s < *last_e {
+                if e > *last_e {
+                    *last_e = e;
+                }
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+
+    let mut out = String::with_capacity(after_pem.len());
+    let mut cursor = 0usize;
+    for (s, e) in merged {
+        if after_pem.is_char_boundary(cursor)
+            && after_pem.is_char_boundary(s)
+            && after_pem.is_char_boundary(e)
+        {
+            out.push_str(&after_pem[cursor..s]);
+            out.push_str("[REDACTED_SECRET]");
+            cursor = e;
+            count += 1;
+        }
+    }
+    if after_pem.is_char_boundary(cursor) {
+        out.push_str(&after_pem[cursor..]);
+    }
+
+    (out, count)
+}
+
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
@@ -689,5 +793,49 @@ mod tests {
         assert_eq!(report.findings[0].file.as_deref(), Some("config.env"));
         assert_eq!(report.findings[0].line, 1);
         assert!(!report.findings[0].preview.contains(new_tok));
+    }
+
+    #[test]
+    fn redact_secrets_in_text_scrubs_secrets_and_preserves_vietnamese_and_code() {
+        let gh = concat!("ghp_", "TestSecret1234567890", "abcdefghijklmnop");
+        let gl = concat!("glpat-", "AbCdEfGhIjKl", "MnOpQrSt1234");
+        let gemini = concat!("AIza", "SyDaGmWKa4JsXZ-HjGw7", "ISLn_3namBGt245");
+        let db_pass = "SuperSecret";
+        let db_url = format!("postgres://admin:{db_pass}@host/db");
+        let pem_body = "MIIEowIBAAKCAQEA0123456789abcdef";
+        let pem = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n{pem_body}\n-----END RSA PRIVATE KEY-----"
+        );
+        let vn_line = "Cập nhật màn hình Hợp đồng bán hàng — kiểm tra đối soát & thuế GTGT 10%";
+        let code_line = "pub fn compute_tax(amount: i64) -> i64 { amount / 10 }";
+
+        let input = format!(
+            "{vn_line}\n\
+             GITHUB_TOKEN={gh}\n\
+             GITLAB_TOKEN={gl}\n\
+             GEMINI_KEY={gemini}\n\
+             DATABASE_URL={db_url}\n\
+             {pem}\n\
+             {code_line}\n"
+        );
+
+        let (redacted, count) = redact_secrets_in_text(&input);
+        assert_eq!(count, 5);
+        assert!(redacted.contains(vn_line));
+        assert!(redacted.contains(code_line));
+        assert!(redacted.contains("[REDACTED_PRIVATE_KEY]"));
+        assert!(redacted.contains("postgres://admin:[REDACTED_SECRET]@host/db"));
+
+        for secret in [gh, gl, gemini, db_pass, pem_body] {
+            assert!(
+                !redacted.contains(secret),
+                "redacted text leaked secret: {secret}"
+            );
+        }
+
+        let clean_input = format!("{vn_line}\n{code_line}\n");
+        let (unchanged, zero) = redact_secrets_in_text(&clean_input);
+        assert_eq!(zero, 0);
+        assert_eq!(unchanged, clean_input);
     }
 }

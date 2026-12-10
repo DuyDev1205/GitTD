@@ -1,4 +1,5 @@
 pub mod assets;
+pub mod changelog;
 pub mod dto;
 pub mod error;
 pub mod launcher;
