@@ -188,12 +188,12 @@ export function SettingsModal({
   // AI & Changelog (Gemini)
   const [geminiCfg, setGeminiCfg] = useState<GeminiProviderConfig | null>(null);
   const [geminiEnabled, setGeminiEnabled] = useState(true);
-  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
+  const [geminiModel, setGeminiModel] = useState('gemini-3.8-flash');
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [availableModels, setAvailableModels] = useState<string[]>([
-    'gemini-2.5-flash',
-    'gemini-2.5-pro',
-    'gemini-2.5-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
   ]);
   const [testingGemini, setTestingGemini] = useState(false);
   const [savingGemini, setSavingGemini] = useState(false);
@@ -202,15 +202,30 @@ export function SettingsModal({
   );
 
   useEffect(() => {
+    let cancelled = false;
     api
       .getChangelogProvider()
       .then((cfg) => {
+        if (cancelled) return;
         setGeminiCfg(cfg);
         setGeminiEnabled(cfg.enabled);
-        setGeminiModel(cfg.model || 'gemini-2.5-flash');
+        setGeminiModel(cfg.model || 'gemini-3.8-flash');
         onProviderConfigChanged?.(cfg);
+        if (cfg.has_api_key) {
+          api
+            .testChangelogProvider()
+            .then((res) => {
+              if (!cancelled && res.ok && res.models?.length) {
+                setAvailableModels((prev) => Array.from(new Set([...prev, ...res.models])));
+              }
+            })
+            .catch(() => {});
+        }
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1122,9 +1137,9 @@ export function SettingsModal({
                         value={
                           Array.from(
                             new Set([
-                              'gemini-2.5-flash',
-                              'gemini-2.5-pro',
-                              'gemini-2.5-flash-lite',
+                              'gemini-3.8-flash',
+                              'gemini-3.5-flash',
+                              'gemini-3.5-flash-lite',
                               ...availableModels,
                             ]),
                           ).includes(geminiModel)
@@ -1140,9 +1155,9 @@ export function SettingsModal({
                       >
                         {Array.from(
                           new Set([
-                            'gemini-2.5-flash',
-                            'gemini-2.5-pro',
-                            'gemini-2.5-flash-lite',
+                            'gemini-3.8-flash',
+                            'gemini-3.5-flash',
+                            'gemini-3.5-flash-lite',
                             ...availableModels,
                           ]),
                         ).map((m) => (
@@ -1162,11 +1177,16 @@ export function SettingsModal({
                         type="text"
                         value={geminiModel}
                         onChange={(e) => setGeminiModel(e.target.value)}
-                        placeholder="gemini-2.5-flash"
+                        placeholder="gemini-3.8-flash"
                         className="w-full px-2.5 py-1.5 rounded-lg bg-input border border-subtle font-mono text-xs text-primary"
                       />
                     </label>
                   </div>
+
+                  <p className="text-[11px] text-muted">
+                    Automatically retries &amp; fails over to another available Gemini model if
+                    Google returns temporary 503 high demand or 404 deprecated model.
+                  </p>
 
                   {geminiTestStatus && (
                     <div
@@ -1237,7 +1257,7 @@ export function SettingsModal({
                         try {
                           const updated = await api.saveChangelogProvider({
                             enabled: geminiEnabled,
-                            model: geminiModel.trim() || 'gemini-2.5-flash',
+                            model: geminiModel.trim() || 'gemini-3.8-flash',
                             ...(geminiApiKey.trim() ? { api_key: geminiApiKey.trim() } : {}),
                           });
                           setGeminiCfg(updated);

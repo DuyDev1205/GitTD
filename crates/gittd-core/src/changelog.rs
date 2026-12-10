@@ -66,7 +66,7 @@ pub struct ChangelogDigest {
     pub files: Vec<ChangelogFileDigest>,
 }
 
-/// Returns true if `path` is a lockfile, build artifact, minified bundle, binary/media, or matches `extra_ignores`.
+/// Returns true if `path` is a lockfile, self-referential/meta doc, build artifact, minified bundle, binary/media, or matches `extra_ignores`.
 pub fn is_noisy_changelog_file(path: &str, extra_ignores: &[String]) -> bool {
     let norm = path.replace('\\', "/").to_ascii_lowercase();
     let file_name = norm.rsplit('/').next().unwrap_or(norm.as_str());
@@ -81,6 +81,16 @@ pub fn is_noisy_changelog_file(path: &str, extra_ignores: &[String]) -> bool {
         "composer.lock",
     ];
     if LOCKFILES.contains(&file_name) {
+        return true;
+    }
+
+    const META_DOCS: &[&str] = &[
+        "changelog.md",
+        "agents.md",
+        "claude.md",
+        "ui_standards.md",
+    ];
+    if META_DOCS.contains(&file_name) {
         return true;
     }
 
@@ -1266,7 +1276,13 @@ mod tests {
         assert!(is_noisy_changelog_file("node_modules/react/index.js", &[]));
         assert!(is_noisy_changelog_file("assets/logo.png", &[]));
         assert!(is_noisy_changelog_file("src/generated/schema.sql", &["*.sql".to_string()]));
+        assert!(is_noisy_changelog_file("reactjs_webapp/CHANGELOG.md", &[]));
+        assert!(is_noisy_changelog_file("AGENTS.md", &[]));
+        assert!(is_noisy_changelog_file("CLAUDE.md", &[]));
+        assert!(is_noisy_changelog_file("UI_STANDARDS.md", &[]));
         assert!(!is_noisy_changelog_file("reactjs_webapp/src/pages/hop-dong-ban-hang-management/index.tsx", &[]));
+        assert!(!is_noisy_changelog_file("flask_apiapp/phong_ke_toan/bidv_direct.py", &[]));
+        assert!(!is_noisy_changelog_file("crates/gittd-core/src/changelog.rs", &[]));
 
         assert_eq!(
             infer_module_name("reactjs_webapp/src/pages/hop-dong-ban-hang-management/index.tsx"),

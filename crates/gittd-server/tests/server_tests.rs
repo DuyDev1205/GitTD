@@ -1882,7 +1882,7 @@ async fn changelog_provider_config_generate_export_and_commit_message() {
                 .body(Body::from(
                     json!({
                         "enabled": true,
-                        "model": "gemini-2.5-flash",
+                        "model": "gemini-3.8-flash",
                         "api_key": fake_gemini_key
                     })
                     .to_string(),
@@ -1893,7 +1893,7 @@ async fn changelog_provider_config_generate_export_and_commit_message() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let saved_provider = read_json(resp).await;
-    assert_eq!(saved_provider["model"], "gemini-2.5-flash");
+    assert_eq!(saved_provider["model"], "gemini-3.8-flash");
     assert!(!saved_provider.to_string().contains(fake_gemini_key));
     #[cfg(windows)]
     {

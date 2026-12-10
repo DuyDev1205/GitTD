@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build Git TD Universal macOS .dmg (Apple Silicon aarch64 + Intel x86_64) via Tauri v2
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${GITTD_VERSION:-v0.5.21}"
+VERSION="${GITTD_VERSION:-v0.5.22}"
 DIST_DIR="${ROOT_DIR}/dist/releases"
 
 echo "==> Building Web frontend"

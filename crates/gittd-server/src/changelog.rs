@@ -21,7 +21,12 @@ use crate::os_store;
 use crate::state::AppState;
 
 const GEMINI_OS_ACCOUNT_ID: &str = "ai:gemini";
-const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+const DEFAULT_GEMINI_MODEL: &str = "gemini-3.8-flash";
+const FALLBACK_GEMINI_MODELS: &[&str] = &[
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+];
 const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const MAX_CHANGELOG_ENTRIES: usize = 100;
 const DEFAULT_MAX_DIFF_BYTES: usize = 36_000;
@@ -561,6 +566,82 @@ fn sanitize_gemini_error(raw: &str, api_key: &str) -> String {
     redacted
 }
 
+#[derive(Debug, Clone)]
+pub struct GeminiCallError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+pub fn is_failover_status(status: Option<u16>) -> bool {
+    matches!(status, Some(404 | 429 | 503))
+}
+
+pub fn build_fallback_candidates(preferred_model: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let pref = preferred_model.trim();
+    if !pref.is_empty() {
+        out.push(pref.to_string());
+    }
+    for &m in FALLBACK_GEMINI_MODELS {
+        if !out.iter().any(|existing| existing == m) {
+            out.push(m.to_string());
+        }
+    }
+    out
+}
+
+pub fn is_usable_text_gemini_model(name: &str) -> bool {
+    if !name.starts_with("gemini-") || validate_gemini_model(name).is_err() {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    !["embedding", "aqa", "imagen", "veo", "tts", "audio", "thinking-exp", "image"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+fn parse_gemini_version_tuple(name: &str) -> (u32, u32) {
+    let after = name.strip_prefix("gemini-").unwrap_or(name);
+    let mut parts = after.split('-');
+    let Some(ver) = parts.next() else {
+        return (0, 0);
+    };
+    let mut nums = ver.split('.');
+    let major = nums.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    let minor = nums.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    (major, minor)
+}
+
+pub fn filter_and_sort_gemini_models(raw_models: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut models: Vec<String> = raw_models
+        .into_iter()
+        .map(|s| s.strip_prefix("models/").unwrap_or(&s).trim().to_string())
+        .filter(|name| is_usable_text_gemini_model(name))
+        .collect();
+    models.sort();
+    models.dedup();
+    models.sort_by(|a, b| {
+        let la = a.to_ascii_lowercase();
+        let lb = b.to_ascii_lowercase();
+        let key_a = (
+            !la.contains("flash"),
+            std::cmp::Reverse(parse_gemini_version_tuple(&la)),
+            la.contains("lite"),
+            la.contains("preview") || la.contains("-exp"),
+            la,
+        );
+        let key_b = (
+            !lb.contains("flash"),
+            std::cmp::Reverse(parse_gemini_version_tuple(&lb)),
+            lb.contains("lite"),
+            lb.contains("preview") || lb.contains("-exp"),
+            lb,
+        );
+        key_a.cmp(&key_b)
+    });
+    models
+}
+
 pub async fn test_gemini_key(api_key: &str) -> Result<Vec<String>, String> {
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
@@ -593,19 +674,17 @@ pub async fn test_gemini_key(api_key: &str) -> Result<Vec<String>, String> {
     let parsed: GeminiModelsListResponse = serde_json::from_str(&body)
         .map_err(|e| format!("failed to parse Gemini models list: {e}"))?;
 
-    let mut models: Vec<String> = parsed
-        .models
-        .into_iter()
-        .filter(|m| {
-            m.supported_generation_methods
-                .iter()
-                .any(|meth| meth == "generateContent")
-        })
-        .map(|m| m.name.strip_prefix("models/").unwrap_or(&m.name).to_string())
-        .filter(|name| name.starts_with("gemini-") && validate_gemini_model(name).is_ok())
-        .collect();
-    models.sort();
-    models.dedup();
+    let models = filter_and_sort_gemini_models(
+        parsed
+            .models
+            .into_iter()
+            .filter(|m| {
+                m.supported_generation_methods
+                    .iter()
+                    .any(|meth| meth == "generateContent")
+            })
+            .map(|m| m.name),
+    );
     Ok(models)
 }
 
@@ -633,20 +712,29 @@ fn strip_accidental_markdown_fence(raw: &str) -> String {
     }
 }
 
-pub async fn call_gemini_generate(
+async fn call_gemini_generate_with_status(
     api_key: &str,
     model: &str,
     system_prompt: &str,
     user_prompt: &str,
     json_mode: bool,
-) -> Result<String, String> {
-    let safe_model = validate_gemini_model(model)?;
+) -> Result<String, GeminiCallError> {
+    let safe_model = validate_gemini_model(model).map_err(|message| GeminiCallError {
+        status: Some(400),
+        message,
+    })?;
     let trimmed_key = api_key.trim();
     if trimmed_key.is_empty() {
-        return Err("No Gemini API key configured".to_string());
+        return Err(GeminiCallError {
+            status: Some(401),
+            message: "No Gemini API key configured".to_string(),
+        });
     }
 
-    let client = build_gemini_client()?;
+    let client = build_gemini_client().map_err(|message| GeminiCallError {
+        status: None,
+        message,
+    })?;
     let url = format!("{GEMINI_API_BASE}/models/{safe_model}:generateContent");
 
     let mut gen_cfg = serde_json::json!({
@@ -679,11 +767,15 @@ pub async fn call_gemini_generate(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| sanitize_gemini_error(&format!("Gemini request failed: {e}"), trimmed_key))?;
+        .map_err(|e| GeminiCallError {
+            status: None,
+            message: sanitize_gemini_error(&format!("Gemini request failed: {e}"), trimmed_key),
+        })?;
 
     let status = resp.status();
-    let body = resp.text().await.map_err(|e| {
-        sanitize_gemini_error(&format!("failed reading Gemini response: {e}"), trimmed_key)
+    let body = resp.text().await.map_err(|e| GeminiCallError {
+        status: None,
+        message: sanitize_gemini_error(&format!("failed reading Gemini response: {e}"), trimmed_key),
     })?;
 
     if !status.is_success() {
@@ -692,16 +784,24 @@ pub async fn call_gemini_generate(
             .and_then(|g| g.error)
             .and_then(|e| e.message)
             .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
-        return Err(sanitize_gemini_error(
-            &format!("Gemini API error ({}): {msg}", status.as_u16()),
-            trimmed_key,
-        ));
+        return Err(GeminiCallError {
+            status: Some(status.as_u16()),
+            message: sanitize_gemini_error(
+                &format!("Gemini API error ({}): {msg}", status.as_u16()),
+                trimmed_key,
+            ),
+        });
     }
 
-    let parsed: GeminiGenerateResponse = serde_json::from_str(&body)
-        .map_err(|e| format!("failed to decode Gemini response: {e}"))?;
+    let parsed: GeminiGenerateResponse = serde_json::from_str(&body).map_err(|e| GeminiCallError {
+        status: None,
+        message: format!("failed to decode Gemini response: {e}"),
+    })?;
     if let Some(err) = parsed.error.and_then(|e| e.message) {
-        return Err(sanitize_gemini_error(&format!("Gemini API error: {err}"), trimmed_key));
+        return Err(GeminiCallError {
+            status: Some(status.as_u16()),
+            message: sanitize_gemini_error(&format!("Gemini API error: {err}"), trimmed_key),
+        });
     }
 
     let text: String = parsed
@@ -720,9 +820,132 @@ pub async fn call_gemini_generate(
 
     let cleaned = strip_accidental_markdown_fence(&text);
     if cleaned.is_empty() {
-        return Err("Gemini returned an empty response".to_string());
+        return Err(GeminiCallError {
+            status: None,
+            message: "Gemini returned an empty response".to_string(),
+        });
     }
     Ok(cleaned)
+}
+
+pub async fn call_gemini_generate(
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    json_mode: bool,
+) -> Result<String, String> {
+    call_gemini_generate_with_status(api_key, model, system_prompt, user_prompt, json_mode)
+        .await
+        .map_err(|e| e.message)
+}
+
+pub async fn call_gemini_generate_resilient(
+    api_key: &str,
+    preferred_model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    json_mode: bool,
+) -> Result<(String, String), String> {
+    let candidates = build_fallback_candidates(preferred_model);
+    let primary = candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string());
+
+    let mut last_err = match call_gemini_generate_with_status(
+        api_key,
+        &primary,
+        system_prompt,
+        user_prompt,
+        json_mode,
+    )
+    .await
+    {
+        Ok(text) => return Ok((primary, text)),
+        Err(err) => err,
+    };
+
+    if matches!(last_err.status, Some(429 | 503)) {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        match call_gemini_generate_with_status(
+            api_key,
+            &primary,
+            system_prompt,
+            user_prompt,
+            json_mode,
+        )
+        .await
+        {
+            Ok(text) => return Ok((primary, text)),
+            Err(err) => last_err = err,
+        }
+    }
+
+    if !is_failover_status(last_err.status) {
+        return Err(last_err.message);
+    }
+
+    let mut tried = vec![primary];
+    for candidate in candidates.into_iter().skip(1) {
+        if tried.len() >= 3 {
+            break;
+        }
+        if tried.iter().any(|t| t == &candidate) {
+            continue;
+        }
+        tried.push(candidate.clone());
+        match call_gemini_generate_with_status(
+            api_key,
+            &candidate,
+            system_prompt,
+            user_prompt,
+            json_mode,
+        )
+        .await
+        {
+            Ok(text) => return Ok((candidate, text)),
+            Err(err) => {
+                if !is_failover_status(err.status) {
+                    return Err(err.message);
+                }
+                last_err = err;
+            }
+        }
+    }
+
+    if let Ok(discovered) = test_gemini_key(api_key).await {
+        let mut extra_attempts = 0usize;
+        for candidate in discovered {
+            if extra_attempts >= 2 {
+                break;
+            }
+            if tried.iter().any(|t| t == &candidate) {
+                continue;
+            }
+            extra_attempts += 1;
+            tried.push(candidate.clone());
+            match call_gemini_generate_with_status(
+                api_key,
+                &candidate,
+                system_prompt,
+                user_prompt,
+                json_mode,
+            )
+            .await
+            {
+                Ok(text) => return Ok((candidate, text)),
+                Err(err) => {
+                    if !is_failover_status(err.status) {
+                        return Err(err.message);
+                    }
+                    last_err = err;
+                }
+            }
+        }
+    }
+
+    Err(last_err.message)
 }
 
 pub fn redact_digests(digests: &mut [ChangelogDigest]) -> usize {
@@ -967,11 +1190,18 @@ pub async fn generate_changelog_for_repo(
             }
             let (sys_p, usr_p) =
                 build_changelog_prompts(&digests, &preset, &language, &date_str, &custom_instructions);
-            let raw_md = call_gemini_generate(&key, &gemini_cfg.model, &sys_p, &usr_p, false).await?;
+            let (used_model, raw_md) = call_gemini_generate_resilient(
+                &key,
+                &gemini_cfg.model,
+                &sys_p,
+                &usr_p,
+                false,
+            )
+            .await?;
             let (clean_md, extra_redactions) = redact_secrets_in_text(&raw_md);
             let _ = extra_redactions;
             let title = extract_title_from_markdown(&clean_md, &format!("{date_str} Changelog"));
-            (gemini_cfg.model.clone(), title, clean_md)
+            (used_model, title, clean_md)
         }
         _ => {
             // auto
@@ -984,15 +1214,22 @@ pub async fn generate_changelog_for_repo(
                         &date_str,
                         &custom_instructions,
                     );
-                    match call_gemini_generate(&key, &gemini_cfg.model, &sys_p, &usr_p, false).await
+                    match call_gemini_generate_resilient(
+                        &key,
+                        &gemini_cfg.model,
+                        &sys_p,
+                        &usr_p,
+                        false,
+                    )
+                    .await
                     {
-                        Ok(raw_md) => {
+                        Ok((used_model, raw_md)) => {
                             let (clean_md, _) = redact_secrets_in_text(&raw_md);
                             let title = extract_title_from_markdown(
                                 &clean_md,
                                 &format!("{date_str} Changelog"),
                             );
-                            (gemini_cfg.model.clone(), title, clean_md)
+                            (used_model, title, clean_md)
                         }
                         Err(err) => {
                             fallback_reason = Some(err);
@@ -1215,10 +1452,16 @@ Return strict JSON object `{{\"summary\": \"<72 chars max Conventional Commit li
                 &Utc::now().format("%Y.%m.%d").to_string(),
                 "",
             );
-            match call_gemini_generate(&key, &gemini_cfg.model, &sys_prompt, &user_prompt, true)
-                .await
+            match call_gemini_generate_resilient(
+                &key,
+                &gemini_cfg.model,
+                &sys_prompt,
+                &user_prompt,
+                true,
+            )
+            .await
             {
-                Ok(raw_json) => {
+                Ok((used_model, raw_json)) => {
                     if let Ok(parsed) = serde_json::from_str::<GeminiCommitJson>(&raw_json) {
                         let (clean_summary, _) = redact_secrets_in_text(parsed.summary.trim());
                         let (clean_desc, _) = redact_secrets_in_text(parsed.description.trim());
@@ -1226,7 +1469,7 @@ Return strict JSON object `{{\"summary\": \"<72 chars max Conventional Commit li
                             return Ok(CommitMessageSuggestionResult {
                                 summary: clean_summary.chars().take(72).collect(),
                                 description: clean_desc,
-                                engine_used: gemini_cfg.model,
+                                engine_used: used_model,
                                 fallback_reason: None,
                                 redacted_secrets,
                             });
@@ -1342,11 +1585,71 @@ mod tests {
 
     #[test]
     fn validate_gemini_model_accepts_valid_and_rejects_unsafe() {
-        assert_eq!(validate_gemini_model("gemini-2.5-flash").unwrap(), "gemini-2.5-flash");
-        assert_eq!(validate_gemini_model(" gemini-2.5-pro ").unwrap(), "gemini-2.5-pro");
-        for bad in ["", "gemini/2.5", "../evil", "gemini 2.5", "model?key=1"] {
+        assert_eq!(validate_gemini_model("gemini-3.8-flash").unwrap(), "gemini-3.8-flash");
+        assert_eq!(validate_gemini_model(" gemini-3.5-flash ").unwrap(), "gemini-3.5-flash");
+        for bad in ["", "gemini/3.8", "../evil", "gemini 3.8", "model?key=1"] {
             assert!(validate_gemini_model(bad).is_err(), "expected '{bad}' to fail");
         }
+    }
+
+    #[test]
+    fn failover_status_and_fallback_candidate_order() {
+        assert!(is_failover_status(Some(404)));
+        assert!(is_failover_status(Some(429)));
+        assert!(is_failover_status(Some(503)));
+        for non_failover in [None, Some(400), Some(401), Some(403), Some(422), Some(500)] {
+            assert!(
+                !is_failover_status(non_failover),
+                "unexpected failover for {non_failover:?}"
+            );
+        }
+
+        assert_eq!(
+            build_fallback_candidates("gemini-3.8-flash"),
+            vec![
+                "gemini-3.8-flash",
+                "gemini-3.5-flash",
+                "gemini-3.5-flash-lite",
+            ]
+        );
+        assert_eq!(
+            build_fallback_candidates("gemini-3.5-pro"),
+            vec![
+                "gemini-3.5-pro",
+                "gemini-3.8-flash",
+                "gemini-3.5-flash",
+                "gemini-3.5-flash-lite",
+            ]
+        );
+    }
+
+    #[test]
+    fn filter_and_sort_gemini_models_prioritizes_newest_flash_and_excludes_nontext() {
+        let filtered = filter_and_sort_gemini_models(vec![
+            "models/gemini-2.5-pro".to_string(),
+            "models/gemini-embedding-001".to_string(),
+            "models/gemini-3.5-flash-tts".to_string(),
+            "models/gemini-3.5-flash-image".to_string(),
+            "models/gemini-2.5-flash-thinking-exp".to_string(),
+            "models/gemini-3.5-flash-lite".to_string(),
+            "models/gemini-3.8-pro".to_string(),
+            "models/gemini-3.8-flash".to_string(),
+            "models/gemini-3.5-flash".to_string(),
+            "models/imagen-3.0-generate-002".to_string(),
+            "models/veo-2.0".to_string(),
+            "models/aqa".to_string(),
+            "models/gemini-2.5-flash-native-audio-dialog".to_string(),
+        ]);
+        assert_eq!(
+            filtered,
+            vec![
+                "gemini-3.8-flash",
+                "gemini-3.5-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3.8-pro",
+                "gemini-2.5-pro",
+            ]
+        );
     }
 
     #[test]
@@ -1366,13 +1669,13 @@ mod tests {
         let saved = save_gemini_provider_config(
             data_dir,
             Some(true),
-            Some("gemini-2.5-pro"),
+            Some("gemini-3.5-flash"),
             Some(secret),
             false,
         )
         .expect("save gemini provider");
         assert!(saved.enabled);
-        assert_eq!(saved.model, "gemini-2.5-pro");
+        assert_eq!(saved.model, "gemini-3.5-flash");
         #[cfg(windows)]
         {
             assert!(saved.has_api_key);
