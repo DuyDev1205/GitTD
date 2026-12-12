@@ -11,8 +11,9 @@ pub mod repo;
 
 pub use changelog::{
     extract_changelog_digest, extract_commit_message_digest, infer_module_name,
-    is_noisy_changelog_file, merge_into_changelog_markdown, suggest_commit_message_offline,
-    summarize_digests_offline, ChangelogDigest, ChangelogFileDigest, ChangelogScope,
+    is_dev_infra_file, is_noisy_changelog_file, merge_into_changelog_markdown,
+    suggest_commit_message_offline, summarize_digests_offline, ChangelogDigest,
+    ChangelogFileDigest, ChangelogScope,
 };
 pub use conflict::{get_file_conflicts, parse_conflicts, resolve_conflict, ConflictBlock, ConflictFile};
 pub use diff::{

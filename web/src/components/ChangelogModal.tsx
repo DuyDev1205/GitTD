@@ -35,6 +35,7 @@ interface ChangelogModalProps {
   providerConfig: GeminiProviderConfig | null;
   initialConfig: RepoChangelogConfig | null;
   onConfigChanged: (cfg: RepoChangelogConfig) => void;
+  onProviderConfigChanged?: (cfg: GeminiProviderConfig) => void;
   onOpenAiSettings: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
   onClose: () => void;
@@ -151,6 +152,7 @@ export function ChangelogModal({
   providerConfig,
   initialConfig,
   onConfigChanged,
+  onProviderConfigChanged,
   onOpenAiSettings,
   onNotify,
   onClose,
@@ -300,7 +302,7 @@ export function ChangelogModal({
     }
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (engineOverride?: ChangelogEngine) => {
     setGenerating(true);
     setFallbackReason(null);
     try {
@@ -310,7 +312,7 @@ export function ChangelogModal({
         scope: buildScope(),
         preset,
         language,
-        engine,
+        engine: engineOverride ?? engine,
         save_entry: true,
         custom_instructions: config.custom_instructions || undefined,
       });
@@ -318,6 +320,16 @@ export function ChangelogModal({
       setMarkdown(res.entry.markdown);
       setFallbackReason(res.fallback_reason ?? null);
       setEntries((prev) => [res.entry, ...prev.filter((e) => e.id !== res.entry.id)]);
+      if (
+        res.entry.engine !== 'offline' &&
+        providerConfig &&
+        res.entry.engine !== providerConfig.model
+      ) {
+        api
+          .getChangelogProvider()
+          .then((freshCfg) => onProviderConfigChanged?.(freshCfg))
+          .catch(() => {});
+      }
       if (res.exported_path) {
         onNotify('success', `Generated & updated ${res.exported_path}`);
       } else {
@@ -870,9 +882,24 @@ export function ChangelogModal({
             </div>
 
             {fallbackReason && (
-              <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-400/30 text-xs text-amber-300 flex items-center gap-2 shrink-0">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>Gemini fell back to offline mode: {fallbackReason}</span>
+              <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-400/30 text-xs text-amber-300 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate" title={fallbackReason}>
+                    Gemini fell back to offline mode: {fallbackReason}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="changelog-retry-gemini-btn"
+                  disabled={generating}
+                  onClick={() =>
+                    void handleGenerate(providerConfig?.has_api_key ? 'gemini' : 'auto')
+                  }
+                  className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-45 border border-amber-400/40 text-amber-200 font-semibold text-[11px] shrink-0 cursor-pointer transition"
+                >
+                  {generating ? 'Retrying...' : 'Retry with Gemini'}
+                </button>
               </div>
             )}
 

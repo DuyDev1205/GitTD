@@ -1161,7 +1161,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.22'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.23'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -1961,7 +1961,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.22');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.23');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -2689,6 +2689,7 @@ export function App() {
           providerConfig={geminiProvider}
           initialConfig={repoChangelogConfig}
           onConfigChanged={setRepoChangelogConfig}
+          onProviderConfigChanged={setGeminiProvider}
           onOpenAiSettings={() => {
             setShowChangelog(false);
             setSettingsTab('ai');

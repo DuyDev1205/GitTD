@@ -130,6 +130,64 @@ pub fn is_noisy_changelog_file(path: &str, extra_ignores: &[String]) -> bool {
     false
 }
 
+/// Returns true if `path` is a developer/meta/infrastructure file that end users should not see in user-facing changelogs.
+pub fn is_dev_infra_file(path: &str) -> bool {
+    let norm = path.replace('\\', "/").to_ascii_lowercase();
+    let norm_trimmed = norm.trim_start_matches("./").trim_start_matches('/');
+    let file_name = norm_trimmed.rsplit('/').next().unwrap_or(norm_trimmed);
+
+    const INFRA_DIRS: &[&str] = &[".github/", "scripts/", "tests/", "__tests__/", "postman/"];
+    for dir in INFRA_DIRS {
+        if norm_trimmed.starts_with(dir) || norm_trimmed.contains(&format!("/{dir}")) {
+            return true;
+        }
+    }
+
+    const INFRA_FILENAMES: &[&str] = &[
+        "readme.md",
+        "security.md",
+        "license",
+        "license.md",
+        "cargo.toml",
+        "package.json",
+        "tsconfig.json",
+        "tsconfig.app.json",
+        "tsconfig.node.json",
+        "tsconfig.tsbuildinfo",
+        "vite.config.ts",
+        "vite.config.js",
+        "dockerfile",
+        "docker-compose.yml",
+        "nginx.conf",
+        ".gitignore",
+        ".dockerignore",
+        "pipfile",
+        "tauri.conf.json",
+        "info.plist",
+    ];
+    if INFRA_FILENAMES.contains(&file_name)
+        || file_name.starts_with(".eslintrc")
+        || file_name.starts_with(".prettierrc")
+    {
+        return true;
+    }
+
+    const INFRA_EXTS: &[&str] = &[".sh", ".ps1", ".bat", ".cmd"];
+    if INFRA_EXTS.iter().any(|ext| norm_trimmed.ends_with(ext)) {
+        return true;
+    }
+
+    const TEST_SUFFIXES: &[&str] = &[
+        "_test.rs",
+        "_tests.rs",
+        ".test.ts",
+        ".test.tsx",
+        ".spec.ts",
+        ".spec.tsx",
+    ];
+    TEST_SUFFIXES.iter().any(|suf| file_name.ends_with(suf))
+}
+
 /// Strips generic source/folder prefixes to infer a human-meaningful module or screen name.
 pub fn infer_module_name(path: &str) -> String {
     let norm = path.replace('\\', "/");
@@ -808,6 +866,330 @@ fn group_by_module<'a>(items: &[&'a ChangelogFileDigest]) -> Vec<(String, Vec<&'
         .collect()
 }
 
+fn title_case_clean_area(raw: &str, lang_vi: bool) -> String {
+    let mut s = raw.trim().to_string();
+    loop {
+        let lower = s.to_ascii_lowercase();
+        let stripped = ["gittd-", "gittd_", "app_", "app-", "flask_", "flask-", "reactjs_", "reactjs-"]
+            .iter()
+            .find_map(|prefix| {
+                if lower.starts_with(prefix) {
+                    Some(s[prefix.len()..].to_string())
+                } else {
+                    None
+                }
+            });
+        match stripped {
+            Some(next) if !next.is_empty() => s = next,
+            _ => break,
+        }
+    }
+
+    let cleaned = s.replace(['-', '_'], " ");
+    let words: Vec<String> = cleaned
+        .split_whitespace()
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    if words.is_empty()
+        || words.eq_ignore_ascii_case_slice(&["general"])
+        || words.eq_ignore_ascii_case_slice(&["src"])
+        || words.eq_ignore_ascii_case_slice(&["app"])
+        || words.eq_ignore_ascii_case_slice(&["root"])
+    {
+        if lang_vi {
+            "Hệ thống".to_string()
+        } else {
+            "System".to_string()
+        }
+    } else {
+        words.join(" ")
+    }
+}
+
+trait SliceIgnoreCaseExt {
+    fn eq_ignore_ascii_case_slice(&self, other: &[&str]) -> bool;
+}
+
+impl SliceIgnoreCaseExt for Vec<String> {
+    fn eq_ignore_ascii_case_slice(&self, other: &[&str]) -> bool {
+        self.len() == other.len()
+            && self
+                .iter()
+                .zip(other.iter())
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+}
+
+/// Maps technical module/file paths into natural end-user Vietnamese or English screen/feature names.
+fn humanize_user_area(file: &ChangelogFileDigest, lang_vi: bool) -> String {
+    let hay = format!(
+        "{} {}",
+        file.path.replace('\\', "/").to_ascii_lowercase(),
+        file.module.to_ascii_lowercase()
+    );
+
+    const RULES: &[(&[&str], &str, &str)] = &[
+        (
+            &["hop-dong", "sales_contract", "contract", "thanh_toan", "thanhtoan"],
+            "Hợp đồng bán hàng",
+            "Sales Contracts",
+        ),
+        (
+            &[
+                "asset-compare",
+                "asset_compare",
+                "chuyen_muc_dich",
+                "cong_trinh_xay_dung",
+                "so-sanh",
+            ],
+            "So sánh tài sản",
+            "Asset Comparison",
+        ),
+        (
+            &[
+                "phong_ke_toan",
+                "bank_account",
+                "bank_auto",
+                "bidv",
+                "vtb",
+                "tai-khoan-ngan-hang",
+            ],
+            "Tài khoản ngân hàng",
+            "Bank Accounts",
+        ),
+        (
+            &["html_pdf", "chung_thu", "thang_du", "pdf"],
+            "Chứng thư & Xuất PDF",
+            "Certificates & PDF Export",
+        ),
+        (
+            &["dashboard", "monthly_util", "appraisal"],
+            "Bảng tổng quan",
+            "Dashboard",
+        ),
+        (&["customer", "khach-hang"], "Khách hàng", "Customers"),
+        (&["partner", "doi-tac"], "Đối tác", "Partners"),
+        (&["invoice", "hoa-don"], "Hóa đơn", "Invoices"),
+        (&["survey", "khao-sat"], "Khảo sát", "Surveys"),
+        (&["report", "bao-cao"], "Báo cáo", "Reports"),
+        (&["salary", "luong"], "Quản lý lương", "Payroll"),
+        (&["hoa-hong", "commission"], "Hoa hồng", "Commissions"),
+        (&["legal", "phap-ly"], "Pháp lý", "Legal"),
+        (&["template", "bieu-mau"], "Biểu mẫu", "Templates"),
+        (
+            &["user", "rbac", "permission", "role"],
+            "Người dùng & Phân quyền",
+            "Users & Permissions",
+        ),
+        (&["notification", "thong-bao"], "Thông báo", "Notifications"),
+        (&["changelog", "whatsnew"], "Có gì mới", "What's New"),
+        (&["terminal"], "Terminal tích hợp", "Integrated Terminal"),
+        (&["setting"], "Cài đặt", "Settings"),
+    ];
+
+    for (patterns, vi_label, en_label) in RULES {
+        if patterns.iter().any(|pat| hay.contains(pat)) {
+            return if lang_vi { *vi_label } else { *en_label }.to_string();
+        }
+    }
+
+    title_case_clean_area(&file.module, lang_vi)
+}
+
+fn group_by_user_area<'a>(
+    items: &[&'a ChangelogFileDigest],
+    lang_vi: bool,
+) -> Vec<(String, Vec<&'a ChangelogFileDigest>)> {
+    let mut order: Vec<String> = Vec::new();
+    let mut map: HashMap<String, ModuleGroup<'a>> = HashMap::new();
+    for f in items {
+        let area = humanize_user_area(f, lang_vi);
+        if !map.contains_key(&area) {
+            order.push(area.clone());
+            map.insert(area.clone(), ModuleGroup::default());
+        }
+        if let Some(g) = map.get_mut(&area) {
+            g.files.push(f);
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|area| map.remove(&area).map(|g| (area, g.files)))
+        .collect()
+}
+
+fn has_cue_tokens(tokens: &HashSet<&str>, path_lower: &str, patch_lower: &str, words: &[&str], compound_substrings: &[&str]) -> bool {
+    words.iter().any(|w| tokens.contains(w))
+        || compound_substrings
+            .iter()
+            .any(|sub| path_lower.contains(sub) || patch_lower.contains(sub))
+}
+
+fn format_user_facing_summary(files: &[&ChangelogFileDigest], lang_vi: bool) -> String {
+    let mut combined_paths = String::new();
+    let mut combined_patches = String::new();
+    for f in files {
+        combined_paths.push(' ');
+        combined_paths.push_str(&f.path.replace('\\', "/").to_ascii_lowercase());
+        combined_patches.push(' ');
+        combined_patches.push_str(&f.patch_excerpt.to_ascii_lowercase());
+    }
+
+    let combined_all = format!("{combined_paths} {combined_patches}");
+    let tokens: HashSet<&str> = combined_all
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let is_ui = has_cue_tokens(
+        &tokens,
+        &combined_paths,
+        &combined_patches,
+        &["css", "style", "styles", "layout", "theme", "modal", "card", "banner", "responsive"],
+        &[],
+    );
+    let is_form = has_cue_tokens(
+        &tokens,
+        &combined_paths,
+        &combined_patches,
+        &["form", "section", "input", "picker", "select", "upload", "formdata"],
+        &["useform"],
+    );
+    let is_filter = has_cue_tokens(
+        &tokens,
+        &combined_paths,
+        &combined_patches,
+        &["filter", "filters", "search", "sort", "period", "progress"],
+        &["tien_do", "trang_thai"],
+    );
+    let is_export = has_cue_tokens(
+        &tokens,
+        &combined_paths,
+        &combined_patches,
+        &["pdf", "excel", "xlsx", "rowspan", "printable"],
+        &["chung_thu", "export_pdf", "export_excel", "export-excel", "export-pdf", "xuat_file", "xuat_excel", "window.print", "@media print"],
+    ) || combined_paths.contains("export");
+    let is_bank = has_cue_tokens(
+        &tokens,
+        &combined_paths,
+        &combined_patches,
+        &["bank", "bidv", "vtb", "sync", "cash", "invoice"],
+        &["thanh_toan", "thanhtoan", "bank_account", "bank_auto"],
+    );
+    let is_stats = has_cue_tokens(
+        &tokens,
+        &combined_paths,
+        &combined_patches,
+        &["dashboard", "chart", "charts", "report", "reports", "summary", "monthly", "metric", "metrics", "stats", "statistic", "statistics"],
+        &["thong_ke"],
+    );
+    let is_auth = has_cue_tokens(
+        &tokens,
+        &combined_paths,
+        &combined_patches,
+        &["auth", "login", "permission", "permissions", "role", "roles", "rbac", "token"],
+        &[],
+    );
+
+    let mut matched: Vec<(&str, &str, &str, &str)> = Vec::new();
+    // Each tuple: (vi_phrase, en_phrase, vi_single_sentence, en_single_sentence)
+    if is_ui {
+        matched.push((
+            "**giao diện hiển thị**",
+            "**visual layout**",
+            "cải thiện **giao diện hiển thị** và trải nghiệm thao tác.",
+            "improved **visual layout** and user interaction.",
+        ));
+    }
+    if is_form {
+        matched.push((
+            "**biểu mẫu nhập liệu**",
+            "**input forms**",
+            "cập nhật **biểu mẫu nhập liệu** và hiển thị thông tin chi tiết.",
+            "updated **input forms** and detailed information display.",
+        ));
+    }
+    if is_filter {
+        matched.push((
+            "**bộ lọc và tìm kiếm**",
+            "**filtering and search**",
+            "bổ sung và tối ưu **bộ lọc, tìm kiếm dữ liệu**.",
+            "added and optimized **data filtering and search**.",
+        ));
+    }
+    if is_export {
+        matched.push((
+            "**định dạng bảng và xuất file**",
+            "**table formatting and file export**",
+            "cải thiện **định dạng bảng** và chất lượng xuất file.",
+            "improved **table formatting** and file export quality.",
+        ));
+    }
+    if is_bank {
+        matched.push((
+            "**xử lý thanh toán và đồng bộ ngân hàng**",
+            "**payment processing and bank sync**",
+            "cập nhật **xử lý thanh toán** và đồng bộ dữ liệu ngân hàng.",
+            "updated **payment processing** and bank data sync.",
+        ));
+    }
+    if is_stats {
+        matched.push((
+            "**số liệu thống kê và báo cáo**",
+            "**statistics and overview reporting**",
+            "cập nhật **số liệu thống kê** và hiển thị báo cáo tổng quan.",
+            "updated **summary statistics** and overview reports.",
+        ));
+    }
+    if is_auth {
+        matched.push((
+            "**đăng nhập và phân quyền**",
+            "**sign-in and permissions**",
+            "cải thiện **đăng nhập và phân quyền** sử dụng.",
+            "improved **sign-in and access permissions**.",
+        ));
+    }
+
+    if matched.len() >= 2 {
+        if lang_vi {
+            return format!("cập nhật {} và {} mượt mà hơn.", matched[0].0, matched[1].0);
+        }
+        return format!("updated {} and {} for smoother usage.", matched[0].1, matched[1].1);
+    }
+
+    if let Some((_, _, vi_single, en_single)) = matched.first() {
+        return if lang_vi { *vi_single } else { *en_single }.to_string();
+    }
+
+    let all_added = files.iter().all(|f| f.status == "A" || f.status == "?");
+    let all_removed = files.iter().all(|f| f.status == "D");
+    if all_added {
+        if lang_vi {
+            "bổ sung **tính năng và giao diện mới** cho mục này.".to_string()
+        } else {
+            "added **new features and interface** for this area.".to_string()
+        }
+    } else if all_removed {
+        if lang_vi {
+            "tinh gọn giao diện và **bỏ các thành phần không còn sử dụng**.".to_string()
+        } else {
+            "streamlined the interface and **removed unused elements**.".to_string()
+        }
+    } else if lang_vi {
+        "cập nhật **hiển thị và tối ưu tốc độ** xử lý.".to_string()
+    } else {
+        "updated **display and processing speed**.".to_string()
+    }
+}
+
 /// Generates an offline heuristic changelog `(title, markdown)` across all presets and languages (`"vi"` / `"en"`).
 pub fn summarize_digests_offline(
     digests: &[ChangelogDigest],
@@ -930,24 +1312,86 @@ pub fn summarize_digests_offline(
             }
         }
         _ => {
-            // `fairvalue` default preset
-            md.push_str(&format!("## {date_str} — {title}\n\n"));
+            // `fairvalue` user-facing preset: exclude dev/infra files and use plain Vietnamese/English screen names.
+            let product_files: Vec<&ChangelogFileDigest> = active_files
+                .iter()
+                .copied()
+                .filter(|f| !is_dev_infra_file(&f.path))
+                .collect();
+
+            if product_files.is_empty() {
+                let maint_title = if lang_vi {
+                    "Cập nhật và bảo trì hệ thống".to_string()
+                } else {
+                    "System maintenance and improvements".to_string()
+                };
+                let maint_md = if lang_vi {
+                    format!(
+                        "## {date_str} — {maint_title}\n\n### Cải tiến\n- **Hệ thống:** cập nhật **hiệu năng và độ ổn định** vận hành.\n"
+                    )
+                } else {
+                    format!(
+                        "## {date_str} — {maint_title}\n\n### Improved\n- **System:** updated **performance and operational stability**.\n"
+                    )
+                };
+                return (maint_title, maint_md);
+            }
+
+            let mut fv_added = Vec::new();
+            let mut fv_changed = Vec::new();
+            let mut fv_removed = Vec::new();
+            let mut area_names = Vec::new();
+            for f in &product_files {
+                let area = humanize_user_area(f, lang_vi);
+                if !area_names.contains(&area) {
+                    area_names.push(area);
+                }
+                match f.status.as_str() {
+                    "A" | "?" => fv_added.push(*f),
+                    "D" => fv_removed.push(*f),
+                    _ => fv_changed.push(*f),
+                }
+            }
+
+            let preview_areas: Vec<&str> = area_names.iter().take(3).map(String::as_str).collect();
+            let fv_title = if lang_vi {
+                if area_names.len() > 3 {
+                    format!(
+                        "Cập nhật {} và {} khu vực khác",
+                        preview_areas.join(", "),
+                        area_names.len() - 3
+                    )
+                } else {
+                    format!("Cập nhật {}", preview_areas.join(", "))
+                }
+            } else if area_names.len() > 3 {
+                format!(
+                    "Updates to {} and {} more",
+                    preview_areas.join(", "),
+                    area_names.len() - 3
+                )
+            } else {
+                format!("Updates to {}", preview_areas.join(", "))
+            };
+
+            md.push_str(&format!("## {date_str} — {fv_title}\n\n"));
             let sections = [
-                (if lang_vi { "Mới" } else { "Added" }, &added),
-                (if lang_vi { "Cải tiến" } else { "Improved" }, &changed),
-                (if lang_vi { "Thay đổi" } else { "Changed" }, &removed),
+                (if lang_vi { "Mới" } else { "Added" }, &fv_added),
+                (if lang_vi { "Cải tiến" } else { "Improved" }, &fv_changed),
+                (if lang_vi { "Thay đổi" } else { "Changed" }, &fv_removed),
             ];
             for (heading, items) in sections {
                 if items.is_empty() {
                     continue;
                 }
                 md.push_str(&format!("### {heading}\n"));
-                for (m, files) in group_by_module(items) {
-                    let desc = format_module_summary(&files, lang_vi);
-                    md.push_str(&format!("- **{m}:** {desc}\n"));
+                for (area, files) in group_by_user_area(items, lang_vi) {
+                    let desc = format_user_facing_summary(&files, lang_vi);
+                    md.push_str(&format!("- **{area}:** {desc}\n"));
                 }
                 md.push('\n');
             }
+            return (fv_title, md.trim_end().to_string() + "\n");
         }
     }
 
@@ -1369,10 +1813,15 @@ mod tests {
             summarize_digests_offline(std::slice::from_ref(&digest), "fairvalue", "vi", "2026.12.10");
         assert!(!title.is_empty());
         assert!(md.starts_with("## 2026.12.10 — "));
+        assert!(md.contains("Hợp đồng bán hàng"));
+        assert!(md.contains("Tài khoản ngân hàng"));
         assert!(md.contains("### Mới"));
-        assert!(md.contains("**hop-dong-ban-hang-management:**"));
-        assert!(md.contains("**phong_ke_toan:**"));
+        assert!(md.contains("**Hợp đồng bán hàng:**"));
+        assert!(md.contains("**Tài khoản ngân hàng:**"));
         assert!(!md.contains("package-lock.json"));
+        assert!(!md.contains(".tsx"));
+        assert!(!md.contains(".py"));
+        assert!(!md.contains("dòng)"));
 
         // Also test commit message digest fallback & offline suggestion
         std::fs::write(
@@ -1384,6 +1833,176 @@ mod tests {
         let (summary, desc) = suggest_commit_message_offline(&wip_digest);
         assert!(summary.len() <= 72);
         assert!(desc.contains("bidv_direct.py"));
+    }
+
+    #[test]
+    fn test_is_dev_infra_file_filters_meta_and_test_files() {
+        assert!(is_dev_infra_file(".github/workflows/release.yml"));
+        assert!(is_dev_infra_file("scripts/build-windows.ps1"));
+        assert!(is_dev_infra_file("tests/server_tests.rs"));
+        assert!(is_dev_infra_file("web/src/__tests__/App.test.tsx"));
+        assert!(is_dev_infra_file("postman/FairValue.postman_collection.json"));
+        assert!(is_dev_infra_file("README.md"));
+        assert!(is_dev_infra_file("SECURITY.md"));
+        assert!(is_dev_infra_file("LICENSE"));
+        assert!(is_dev_infra_file("LICENSE.md"));
+        assert!(is_dev_infra_file("crates/gittd-server/Cargo.toml"));
+        assert!(is_dev_infra_file("web/package.json"));
+        assert!(is_dev_infra_file("web/tsconfig.app.json"));
+        assert!(is_dev_infra_file("web/vite.config.ts"));
+        assert!(is_dev_infra_file("Dockerfile"));
+        assert!(is_dev_infra_file("docker-compose.yml"));
+        assert!(is_dev_infra_file("nginx.conf"));
+        assert!(is_dev_infra_file(".gitignore"));
+        assert!(is_dev_infra_file(".eslintrc.cjs"));
+        assert!(is_dev_infra_file(".prettierrc.json"));
+        assert!(is_dev_infra_file("src-tauri/tauri.conf.json"));
+        assert!(is_dev_infra_file("src-tauri/Info.plist"));
+        assert!(is_dev_infra_file("scripts/deploy.sh"));
+        assert!(is_dev_infra_file("crates/gittd-core/src/changelog_test.rs"));
+        assert!(is_dev_infra_file("web/src/App.spec.tsx"));
+
+        assert!(!is_dev_infra_file("reactjs_webapp/src/pages/hop-dong-ban-hang-management/ContractTable.tsx"));
+        assert!(!is_dev_infra_file("flask_apiapp/app_dataobj_contract.py"));
+        assert!(!is_dev_infra_file("flask_apiapp/html_pdf/chung_thu.py"));
+    }
+
+    #[test]
+    fn test_fairvalue_offline_summary_is_user_facing_zero_jargon() {
+        let digest = ChangelogDigest {
+            repo_path: "D:/repo/fairvalue".to_string(),
+            repo_name: "fairvalue".to_string(),
+            branch: Some("main".to_string()),
+            head_sha: Some("abc1234".to_string()),
+            base_sha: Some("def5678".to_string()),
+            scope_label: "Hôm nay".to_string(),
+            commit_count: 3,
+            commit_subjects: vec!["update".to_string()],
+            total_files: 8,
+            included_files: 8,
+            omitted_files: 0,
+            total_additions: 400,
+            total_deletions: 120,
+            modules: vec![
+                "hop-dong-ban-hang-management".to_string(),
+                "app_dataobj_contract.py".to_string(),
+                "asset-compare".to_string(),
+                "phong_ke_toan".to_string(),
+                "html_pdf".to_string(),
+            ],
+            files: vec![
+                ChangelogFileDigest {
+                    path: "reactjs_webapp/src/pages/hop-dong-ban-hang-management/ContractTable.tsx".to_string(),
+                    status: "M".to_string(),
+                    module: "hop-dong-ban-hang-management".to_string(),
+                    additions: 45,
+                    deletions: 10,
+                    symbols: vec!["const ContractTable: React.FC".to_string()],
+                    patch_excerpt: "+const progressFilter = useState();\n+return <div>Tiến độ xử lý</div>;".to_string(),
+                    omitted_reason: None,
+                },
+                ChangelogFileDigest {
+                    path: "flask_apiapp/app_dataobj_contract.py".to_string(),
+                    status: "M".to_string(),
+                    module: "app_dataobj_contract".to_string(),
+                    additions: 80,
+                    deletions: 20,
+                    symbols: vec!["def query_contract_summary():".to_string()],
+                    patch_excerpt: "+def query_contract_summary():\n+    return monthly_stats".to_string(),
+                    omitted_reason: None,
+                },
+                ChangelogFileDigest {
+                    path: "reactjs_webapp/src/pages/asset-compare/AssetCompareForm.tsx".to_string(),
+                    status: "M".to_string(),
+                    module: "asset-compare".to_string(),
+                    additions: 306,
+                    deletions: 94,
+                    symbols: vec!["const AssetCompareForm: React.FC<Props>".to_string()],
+                    patch_excerpt: "+interface Props { value: string }\n+def _hh_exprs():\n+<form><input /></form>".to_string(),
+                    omitted_reason: None,
+                },
+                ChangelogFileDigest {
+                    path: "flask_apiapp/phong_ke_toan/bidv_direct.py".to_string(),
+                    status: "M".to_string(),
+                    module: "phong_ke_toan".to_string(),
+                    additions: 25,
+                    deletions: 5,
+                    symbols: vec!["def sync_bidv_statement():".to_string()],
+                    patch_excerpt: "+def sync_bidv_statement():\n+    return bank_sync()".to_string(),
+                    omitted_reason: None,
+                },
+                ChangelogFileDigest {
+                    path: "flask_apiapp/html_pdf/chung_thu.py".to_string(),
+                    status: "A".to_string(),
+                    module: "html_pdf".to_string(),
+                    additions: 60,
+                    deletions: 0,
+                    symbols: vec!["def render_pdf():".to_string()],
+                    patch_excerpt: "+<td rowspan='2'>Chứng thư</td>".to_string(),
+                    omitted_reason: None,
+                },
+                ChangelogFileDigest {
+                    path: ".github/workflows/release.yml".to_string(),
+                    status: "M".to_string(),
+                    module: ".github".to_string(),
+                    additions: 5,
+                    deletions: 2,
+                    symbols: vec![],
+                    patch_excerpt: "+run: cargo test".to_string(),
+                    omitted_reason: None,
+                },
+                ChangelogFileDigest {
+                    path: "README.md".to_string(),
+                    status: "M".to_string(),
+                    module: "README".to_string(),
+                    additions: 4,
+                    deletions: 1,
+                    symbols: vec![],
+                    patch_excerpt: "+## Release v0.5.22".to_string(),
+                    omitted_reason: None,
+                },
+                ChangelogFileDigest {
+                    path: "crates/gittd-server/Cargo.toml".to_string(),
+                    status: "M".to_string(),
+                    module: "gittd-server".to_string(),
+                    additions: 1,
+                    deletions: 1,
+                    symbols: vec![],
+                    patch_excerpt: "+version = \"0.5.22\"".to_string(),
+                    omitted_reason: None,
+                },
+            ],
+        };
+
+        let (title, md) = summarize_digests_offline(std::slice::from_ref(&digest), "fairvalue", "vi", "2026.12.10");
+        assert!(title.contains("Hợp đồng bán hàng"));
+        assert!(title.contains("So sánh tài sản"));
+        assert!(!title.contains("app_dataobj"));
+        assert!(!title.contains("html_pdf"));
+
+        // Zero raw developer jargon or filenames
+        for forbidden in [
+            ".tsx", ".py", ".rs", ".yml", ".md", ".toml",
+            "def ", "const ", "interface ", "React.FC",
+            "dòng)", "lines)", "README", "release.yml", "Cargo.toml", "app_dataobj",
+        ] {
+            assert!(!md.contains(forbidden), "fairvalue output leaked jargon `{forbidden}`:\n{md}");
+        }
+
+        // Clean Vietnamese screen names & merged Hợp đồng bán hàng bullet
+        assert!(md.contains("**Hợp đồng bán hàng:**"));
+        assert_eq!(md.matches("**Hợp đồng bán hàng:**").count(), 1);
+        assert!(md.contains("**So sánh tài sản:**"));
+        assert!(md.contains("**Tài khoản ngân hàng:**"));
+        assert!(md.contains("**Chứng thư & Xuất PDF:**"));
+
+        // English fairvalue mode also stays clean
+        let (title_en, md_en) = summarize_digests_offline(&[digest], "fairvalue", "en", "2026.12.10");
+        assert!(title_en.contains("Sales Contracts"));
+        assert!(md_en.contains("**Sales Contracts:**"));
+        assert!(md_en.contains("**Certificates & PDF Export:**"));
+        assert!(!md_en.contains(".tsx"));
+        assert!(!md_en.contains("README"));
     }
 
     #[test]

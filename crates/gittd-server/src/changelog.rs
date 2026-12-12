@@ -6,8 +6,9 @@ use std::time::Duration;
 use chrono::Utc;
 use gittd_core::{
     ensure_within_repo, extract_changelog_digest, extract_commit_message_digest,
-    merge_into_changelog_markdown, suggest_commit_message_offline, summarize_digests_offline,
-    validate_ref_or_rev, validate_repo_dir, ChangelogDigest, ChangelogScope,
+    is_dev_infra_file, merge_into_changelog_markdown, suggest_commit_message_offline,
+    summarize_digests_offline, validate_ref_or_rev, validate_repo_dir, ChangelogDigest,
+    ChangelogScope,
 };
 use gittd_providers::redact_error_text;
 use gittd_security::redact_secrets_in_text;
@@ -29,8 +30,8 @@ const FALLBACK_GEMINI_MODELS: &[&str] = &[
 ];
 const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const MAX_CHANGELOG_ENTRIES: usize = 100;
-const DEFAULT_MAX_DIFF_BYTES: usize = 36_000;
-const GEMINI_TIMEOUT_SECS: u64 = 45;
+const DEFAULT_MAX_DIFF_BYTES: usize = 24_000;
+const GEMINI_TIMEOUT_SECS: u64 = 90;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoTrigger {
@@ -509,10 +510,39 @@ fn generate_entry_id() -> String {
 
 fn build_gemini_client() -> Result<Client, String> {
     Client::builder()
+        // Force HTTP/1.1 to avoid Windows Schannel HTTP/2 GOAWAY drops on large POST payloads.
+        .http1_only()
+        .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(GEMINI_TIMEOUT_SECS))
         .user_agent(concat!("GitTD/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("failed to construct HTTP client: {e}"))
+}
+
+fn describe_reqwest_error(err: &reqwest::Error) -> String {
+    use std::error::Error as StdError;
+    let kind = if err.is_timeout() {
+        "timed out"
+    } else if err.is_connect() {
+        "connection error"
+    } else {
+        "request error"
+    };
+    let mut chain = vec![format!("{kind}: {err}")];
+    let mut src = err.source();
+    let mut depth = 0usize;
+    while let Some(cause) = src {
+        let msg = cause.to_string();
+        if !chain.last().is_some_and(|prev| prev.contains(&msg)) {
+            chain.push(msg);
+        }
+        src = cause.source();
+        depth += 1;
+        if depth >= 4 {
+            break;
+        }
+    }
+    chain.join(" -> ")
 }
 
 #[derive(Debug, Deserialize)]
@@ -573,7 +603,7 @@ pub struct GeminiCallError {
 }
 
 pub fn is_failover_status(status: Option<u16>) -> bool {
-    matches!(status, Some(404 | 429 | 503))
+    status.is_none() || matches!(status, Some(404 | 408 | 429 | 500 | 502 | 503 | 504))
 }
 
 pub fn build_fallback_candidates(preferred_model: &str) -> Vec<String> {
@@ -654,13 +684,20 @@ pub async fn test_gemini_key(api_key: &str) -> Result<Vec<String>, String> {
         .header("x-goog-api-key", trimmed)
         .send()
         .await
-        .map_err(|e| sanitize_gemini_error(&format!("Gemini connection failed: {e}"), trimmed))?;
+        .map_err(|e| {
+            sanitize_gemini_error(
+                &format!("Gemini connection failed ({})", describe_reqwest_error(&e)),
+                trimmed,
+            )
+        })?;
 
     let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| sanitize_gemini_error(&format!("failed reading Gemini response: {e}"), trimmed))?;
+    let body = resp.text().await.map_err(|e| {
+        sanitize_gemini_error(
+            &format!("failed reading Gemini response ({})", describe_reqwest_error(&e)),
+            trimmed,
+        )
+    })?;
 
     if !status.is_success() {
         let msg = serde_json::from_str::<GeminiGenerateResponse>(&body)
@@ -769,13 +806,19 @@ async fn call_gemini_generate_with_status(
         .await
         .map_err(|e| GeminiCallError {
             status: None,
-            message: sanitize_gemini_error(&format!("Gemini request failed: {e}"), trimmed_key),
+            message: sanitize_gemini_error(
+                &format!("Gemini request failed ({})", describe_reqwest_error(&e)),
+                trimmed_key,
+            ),
         })?;
 
     let status = resp.status();
     let body = resp.text().await.map_err(|e| GeminiCallError {
         status: None,
-        message: sanitize_gemini_error(&format!("failed reading Gemini response: {e}"), trimmed_key),
+        message: sanitize_gemini_error(
+            &format!("failed reading Gemini response ({})", describe_reqwest_error(&e)),
+            trimmed_key,
+        ),
     })?;
 
     if !status.is_success() {
@@ -847,6 +890,25 @@ pub async fn call_gemini_generate_resilient(
     user_prompt: &str,
     json_mode: bool,
 ) -> Result<(String, String), String> {
+    call_gemini_generate_resilient_inner(
+        None,
+        api_key,
+        preferred_model,
+        system_prompt,
+        user_prompt,
+        json_mode,
+    )
+    .await
+}
+
+async fn call_gemini_generate_resilient_inner(
+    migrate_data_dir: Option<&Path>,
+    api_key: &str,
+    preferred_model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    json_mode: bool,
+) -> Result<(String, String), String> {
     let candidates = build_fallback_candidates(preferred_model);
     let primary = candidates
         .first()
@@ -866,7 +928,11 @@ pub async fn call_gemini_generate_resilient(
         Err(err) => err,
     };
 
-    if matches!(last_err.status, Some(429 | 503)) {
+    let primary_was_404 = last_err.status == Some(404);
+
+    // On rate limit or server overload, pause briefly and retry primary once;
+    // on transport/timeout (status: None), skip waiting and immediately fail over to a faster sibling.
+    if matches!(last_err.status, Some(429 | 500 | 502 | 503 | 504)) {
         tokio::time::sleep(Duration::from_millis(1200)).await;
         match call_gemini_generate_with_status(
             api_key,
@@ -886,7 +952,15 @@ pub async fn call_gemini_generate_resilient(
         return Err(last_err.message);
     }
 
-    let mut tried = vec![primary];
+    let maybe_migrate = |actual_model: &str| {
+        if primary_was_404 && actual_model != primary {
+            if let Some(dir) = migrate_data_dir {
+                let _ = save_gemini_provider_config(dir, None, Some(actual_model), None, false);
+            }
+        }
+    };
+
+    let mut tried = vec![primary.clone()];
     for candidate in candidates.into_iter().skip(1) {
         if tried.len() >= 3 {
             break;
@@ -904,7 +978,10 @@ pub async fn call_gemini_generate_resilient(
         )
         .await
         {
-            Ok(text) => return Ok((candidate, text)),
+            Ok(text) => {
+                maybe_migrate(&candidate);
+                return Ok((candidate, text));
+            }
             Err(err) => {
                 if !is_failover_status(err.status) {
                     return Err(err.message);
@@ -934,7 +1011,10 @@ pub async fn call_gemini_generate_resilient(
             )
             .await
             {
-                Ok(text) => return Ok((candidate, text)),
+                Ok(text) => {
+                    maybe_migrate(&candidate);
+                    return Ok((candidate, text));
+                }
                 Err(err) => {
                     if !is_failover_status(err.status) {
                         return Err(err.message);
@@ -982,10 +1062,16 @@ fn build_changelog_prompts(
 
     let format_rules = match preset {
         "fairvalue" => format!(
-            "Format STRICTLY for Fair Value's `CHANGELOG.md`:\n\
-- Start directly with `## {date_str} — <Short 4-8 word user-facing title>` (no `# ` H1 header, no preamble).\n\
+            "Format STRICTLY for Fair Value's end-user `CHANGELOG.md`:\n\
+- Start directly with `## {date_str} — <Tiêu đề ngắn 4-8 từ dễ hiểu cho người dùng cuối>` (no `# ` H1 header, no preamble).\n\
 - Include ONLY non-empty subsections from: `### Mới`, `### Cải tiến`, `### Sửa lỗi`, `### Thay đổi` (or English equivalents ONLY if language is English: `### Added`, `### Improved`, `### Fixed`, `### Changed`).\n\
-- Every bullet MUST follow: `- **<Tên màn hình / Chức năng>:** <1 concise user-facing sentence explaining what changed for end users, with **key terms** bolded. Do NOT mention raw filenames, internal component names, or function identifiers unless truly part of user behavior.>"
+- Merge related frontend + backend changes into 3–8 concise, friendly bullets. Every bullet MUST follow: `- **<Tên màn hình / Chức năng bằng ngôn ngữ tự nhiên>:** <1 short friendly sentence explaining what the end user sees or gets, with **key points** bolded>.`\n\
+- Translate folder/module paths into natural screen names (e.g. `Hợp đồng bán hàng`, `So sánh tài sản`, `Tài khoản ngân hàng`, `Chứng thư & Xuất PDF`, `Bảng tổng quan`).\n\
+- STRICTLY FORBIDDEN in output: raw file names (`.tsx`, `.py`, `.rs`, `.css`, `.md`), function/component/interface names (`def ...`, `const ...`, `React.FC`, `interface`), line counts (`+100/-20`), or developer jargon (`refactor`, `endpoint`, `props`, `state`, `CI/CD`, `Cargo.toml`, `README`).\n\
+- Style examples to match:\n\
+  - `- **Hợp đồng bán hàng:** bấm một bước ở Tiến độ xử lý để lọc bảng và số liệu theo bước đó. Bấm lại để bỏ lọc.`\n\
+  - `- **Hợp đồng bán hàng:** lọc nhanh hơn, có hiệu ứng chờ khi đang tải.`\n\
+  - `- **Tài khoản ngân hàng:** **tạm dừng đồng bộ BIDV** trong lúc chờ API mới.`"
         ),
         "team_update" => format!(
             "Format as a concise team chat update (Zalo / Slack) grouped by feature/module:\n\
@@ -1018,6 +1104,11 @@ Output pure Markdown only (do not wrap the entire output in ```markdown code fen
         }
     );
 
+    let has_product_files = preset != "fairvalue"
+        || digests
+            .iter()
+            .any(|d| d.files.iter().any(|f| !is_dev_infra_file(&f.path)));
+
     let mut user_prompt = String::new();
     for digest in digests {
         user_prompt.push_str(&format!(
@@ -1041,6 +1132,9 @@ Output pure Markdown only (do not wrap the entire output in ```markdown code fen
         }
         user_prompt.push_str("Changed files & real code diff excerpts:\n");
         for file in &digest.files {
+            if preset == "fairvalue" && has_product_files && is_dev_infra_file(&file.path) {
+                continue;
+            }
             if let Some(reason) = &file.omitted_reason {
                 user_prompt.push_str(&format!(
                     "- [{}] {} (+{} -{}) [omitted: {}]\n",
@@ -1190,7 +1284,8 @@ pub async fn generate_changelog_for_repo(
             }
             let (sys_p, usr_p) =
                 build_changelog_prompts(&digests, &preset, &language, &date_str, &custom_instructions);
-            let (used_model, raw_md) = call_gemini_generate_resilient(
+            let (used_model, raw_md) = call_gemini_generate_resilient_inner(
+                Some(&state.data_dir),
                 &key,
                 &gemini_cfg.model,
                 &sys_p,
@@ -1214,7 +1309,8 @@ pub async fn generate_changelog_for_repo(
                         &date_str,
                         &custom_instructions,
                     );
-                    match call_gemini_generate_resilient(
+                    match call_gemini_generate_resilient_inner(
+                        Some(&state.data_dir),
                         &key,
                         &gemini_cfg.model,
                         &sys_p,
@@ -1452,7 +1548,8 @@ Return strict JSON object `{{\"summary\": \"<72 chars max Conventional Commit li
                 &Utc::now().format("%Y.%m.%d").to_string(),
                 "",
             );
-            match call_gemini_generate_resilient(
+            match call_gemini_generate_resilient_inner(
+                Some(&state.data_dir),
                 &key,
                 &gemini_cfg.model,
                 &sys_prompt,
@@ -1594,10 +1691,14 @@ mod tests {
 
     #[test]
     fn failover_status_and_fallback_candidate_order() {
-        assert!(is_failover_status(Some(404)));
-        assert!(is_failover_status(Some(429)));
-        assert!(is_failover_status(Some(503)));
-        for non_failover in [None, Some(400), Some(401), Some(403), Some(422), Some(500)] {
+        assert!(is_failover_status(None));
+        for failover in [404, 408, 429, 500, 502, 503, 504] {
+            assert!(
+                is_failover_status(Some(failover)),
+                "expected failover for HTTP {failover}"
+            );
+        }
+        for non_failover in [Some(400), Some(401), Some(403), Some(422)] {
             assert!(
                 !is_failover_status(non_failover),
                 "unexpected failover for {non_failover:?}"
@@ -1731,5 +1832,64 @@ mod tests {
         assert!(!usr.contains(secret_pat), "PAT leaked into prompt");
         assert!(!usr.contains(secret_gemini), "Gemini key leaked into prompt");
         assert!(usr.contains("[REDACTED_SECRET]"));
+    }
+
+    #[test]
+    fn fairvalue_prompt_filters_dev_infra_files_and_includes_examples() {
+        let digests = vec![ChangelogDigest {
+            repo_path: "/tmp/demo".to_string(),
+            repo_name: "demo".to_string(),
+            branch: Some("main".to_string()),
+            head_sha: Some("abc1234".to_string()),
+            base_sha: None,
+            scope_label: "WIP".to_string(),
+            commit_count: 1,
+            commit_subjects: vec!["update".to_string()],
+            total_files: 3,
+            included_files: 3,
+            omitted_files: 0,
+            total_additions: 10,
+            total_deletions: 2,
+            modules: vec!["hop-dong-ban-hang".to_string()],
+            files: vec![
+                gittd_core::ChangelogFileDigest {
+                    path: ".github/workflows/release.yml".to_string(),
+                    status: "M".to_string(),
+                    module: ".github".to_string(),
+                    additions: 2,
+                    deletions: 1,
+                    symbols: vec![],
+                    patch_excerpt: "+name: Release".to_string(),
+                    omitted_reason: None,
+                },
+                gittd_core::ChangelogFileDigest {
+                    path: "README.md".to_string(),
+                    status: "M".to_string(),
+                    module: "README.md".to_string(),
+                    additions: 2,
+                    deletions: 0,
+                    symbols: vec![],
+                    patch_excerpt: "+docs".to_string(),
+                    omitted_reason: None,
+                },
+                gittd_core::ChangelogFileDigest {
+                    path: "reactjs_webapp/src/pages/hop-dong-ban-hang/index.tsx".to_string(),
+                    status: "M".to_string(),
+                    module: "hop-dong-ban-hang".to_string(),
+                    additions: 6,
+                    deletions: 1,
+                    symbols: vec![],
+                    patch_excerpt: "+<Button>Lọc nhanh</Button>".to_string(),
+                    omitted_reason: None,
+                },
+            ],
+        }];
+
+        let (sys, usr) = build_changelog_prompts(&digests, "fairvalue", "vi", "2026.12.10", "");
+        assert!(sys.contains("tạm dừng đồng bộ BIDV"));
+        assert!(sys.contains("STRICTLY FORBIDDEN"));
+        assert!(!usr.contains(".github/workflows/release.yml"));
+        assert!(!usr.contains("README.md"));
+        assert!(usr.contains("reactjs_webapp/src/pages/hop-dong-ban-hang/index.tsx"));
     }
 }
