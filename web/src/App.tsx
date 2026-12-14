@@ -77,6 +77,18 @@ interface ToastItem {
   id: number;
   kind: 'success' | 'error' | 'info';
   message: string;
+  exiting?: boolean;
+  durationMs: number;
+}
+
+function getWipCount(st: StatusResponse | null): number {
+  if (!st) return 0;
+  return (
+    (st.staged?.length ?? 0) +
+    (st.unstaged?.length ?? 0) +
+    (st.untracked?.length ?? 0) +
+    (st.conflicted?.length ?? 0)
+  );
 }
 
 const THEMES: ThemeName[] = ['studio-dark', 'zed-obsidian', 'studio-light'];
@@ -286,6 +298,8 @@ export function App() {
   const statusPollInFlightRef = useRef(false);
   const lastFullRefreshAtRef = useRef<number>(0);
   const lastFocusPollAtRef = useRef<number>(0);
+  const userPinnedCommitRef = useRef(false);
+  const autoStartingTermRepoRef = useRef<string | null>(null);
   const repoCacheRef = useRef<Map<string, RepoViewSnapshot>>(new Map());
   const branchGraphCacheRef = useRef<Map<string, GraphResponse>>(new Map());
   const commitDetailCacheRef = useRef<Map<string, CommitDetailResponse>>(new Map());
@@ -348,18 +362,77 @@ export function App() {
   );
   const toastIdRef = useRef(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastTimersRef = useRef<
+    Map<number, { timerId: number | null; remainingMs: number; startedAt: number }>
+  >(new Map());
 
   const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    const entry = toastTimersRef.current.get(id);
+    if (entry?.timerId !== null && entry?.timerId !== undefined) {
+      window.clearTimeout(entry.timerId);
+    }
+    toastTimersRef.current.delete(id);
+    setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, exiting: true } : t)));
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 220);
   }, []);
 
-  const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
-    const id = ++toastIdRef.current;
-    setToasts((prev) => [...prev, { id, kind, message }].slice(-4));
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+  const scheduleToastExpiry = useCallback(
+    (id: number, ms: number) => {
+      const existing = toastTimersRef.current.get(id);
+      if (existing?.timerId !== null && existing?.timerId !== undefined) {
+        window.clearTimeout(existing.timerId);
+      }
+      const timerId = window.setTimeout(() => dismissToast(id), ms);
+      toastTimersRef.current.set(id, {
+        timerId,
+        remainingMs: ms,
+        startedAt: Date.now(),
+      });
+    },
+    [dismissToast],
+  );
+
+  const pauseToast = useCallback((id: number) => {
+    const entry = toastTimersRef.current.get(id);
+    if (!entry || entry.timerId === null) return;
+    window.clearTimeout(entry.timerId);
+    const elapsed = Date.now() - entry.startedAt;
+    entry.remainingMs = Math.max(250, entry.remainingMs - elapsed);
+    entry.timerId = null;
   }, []);
+
+  const resumeToast = useCallback(
+    (id: number) => {
+      const entry = toastTimersRef.current.get(id);
+      if (!entry || entry.timerId !== null) return;
+      scheduleToastExpiry(id, entry.remainingMs);
+    },
+    [scheduleToastExpiry],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const entry of timers.values()) {
+        if (entry.timerId !== null) {
+          window.clearTimeout(entry.timerId);
+        }
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const notify = useCallback(
+    (kind: 'success' | 'error' | 'info', message: string) => {
+      const id = ++toastIdRef.current;
+      const durationMs = kind === 'error' ? 6500 : 5200;
+      setToasts((prev) => [...prev, { id, kind, message, durationMs }].slice(-4));
+      scheduleToastExpiry(id, durationMs);
+    },
+    [scheduleToastExpiry],
+  );
 
   // Apply Theme, PullMode & Settings persistence (localStorage + disk /api/v1/ui/prefs)
   useEffect(() => {
@@ -446,6 +519,12 @@ export function App() {
     async (shellOverride?: TerminalShell) => {
       const repo = activeRepoRef.current;
       if (!repo) return;
+      const markedAutoStart =
+        !terminalTabsRef.current.some((t) => t.repoPath === repo) &&
+        autoStartingTermRepoRef.current === null;
+      if (markedAutoStart) {
+        autoStartingTermRepoRef.current = repo;
+      }
       setTerminalOpen(true);
       try {
         const sess = await api.createTerminalSession(
@@ -463,6 +542,10 @@ export function App() {
         setActiveTerminalTabByRepo((prev) => ({ ...prev, [repo]: sess.session_id }));
       } catch (e) {
         notify('error', e instanceof Error ? e.message : 'Failed to start integrated terminal');
+      } finally {
+        if (markedAutoStart && autoStartingTermRepoRef.current === repo) {
+          autoStartingTermRepoRef.current = null;
+        }
       }
     },
     [notify],
@@ -503,7 +586,7 @@ export function App() {
     [notify],
   );
 
-  const handleToggleIntegratedTerminal = useCallback(async () => {
+  const handleToggleIntegratedTerminal = useCallback(() => {
     const repo = activeRepoRef.current;
     if (!repo) return;
     if (terminalOpenRef.current) {
@@ -511,11 +594,19 @@ export function App() {
       return;
     }
     setTerminalOpen(true);
-    const hasRepoTab = terminalTabsRef.current.some((t) => t.repoPath === repo);
-    if (!hasRepoTab) {
-      await handleCreateTerminalTab();
-    }
-  }, [handleCreateTerminalTab]);
+  }, []);
+
+  useEffect(() => {
+    if (!terminalOpen || !activeRepo) return;
+    if (terminalTabs.some((t) => t.repoPath === activeRepo)) return;
+    if (autoStartingTermRepoRef.current === activeRepo) return;
+    autoStartingTermRepoRef.current = activeRepo;
+    void handleCreateTerminalTab().finally(() => {
+      if (autoStartingTermRepoRef.current === activeRepo) {
+        autoStartingTermRepoRef.current = null;
+      }
+    });
+  }, [activeRepo, handleCreateTerminalTab, terminalOpen, terminalTabs]);
 
   const handleCloseTerminalTab = useCallback(async (sessionId: string) => {
     const closing = terminalTabsRef.current.find((t) => t.sessionId === sessionId);
@@ -875,8 +966,8 @@ export function App() {
       setSecretFindings(secrets);
 
       const post = latestStateRef.current;
-      const hasWip =
-        st.staged.length + st.unstaged.length + st.untracked.length + st.conflicted.length > 0;
+      const prevWip = getWipCount(prevSt);
+      const hasWip = getWipCount(st) > 0;
       const currentShaStillValid =
         !opts.resetSelection && !!post.selectedSha && g.nodes.some((n) => n.sha === post.selectedSha);
 
@@ -909,6 +1000,15 @@ export function App() {
         nextCommitDetail =
           getCachedCommitDetail(post.selectedSha) ??
           (post.commitDetail?.commit.sha === post.selectedSha ? post.commitDetail : null);
+      }
+
+      if (hasWip && nextInspectorMode === 'commit' && (prevWip === 0 || !userPinnedCommitRef.current)) {
+        nextInspectorMode = 'wip';
+        nextSelectedSha = null;
+        nextCommitDetail = null;
+      }
+      if (!hasWip) {
+        userPinnedCommitRef.current = false;
       }
 
       if (reqSeq !== switchSeqRef.current || repoPath !== activeRepoRef.current) return;
@@ -1062,12 +1162,51 @@ export function App() {
           if (stagedChanged) {
             setSecretFindings(secrets);
           }
+
+          const prevWip = getWipCount(prev);
+          const nextWip = getWipCount(st);
+          let nextMode = latestStateRef.current.inspectorMode;
+          let nextSha = latestStateRef.current.selectedSha;
+          let nextDetail = latestStateRef.current.commitDetail;
+
+          if (
+            nextWip > 0 &&
+            latestStateRef.current.inspectorMode !== 'wip' &&
+            (prevWip === 0 || !userPinnedCommitRef.current)
+          ) {
+            setInspectorMode('wip');
+            setSelectedSha(null);
+            setCommitDetail(null);
+            nextMode = 'wip';
+            nextSha = null;
+            nextDetail = null;
+          } else if (nextWip === 0) {
+            userPinnedCommitRef.current = false;
+            if (
+              latestStateRef.current.inspectorMode === 'wip' &&
+              !latestStateRef.current.selectedSha &&
+              graphRef.current?.nodes[0]
+            ) {
+              const topSha = graphRef.current.nodes[0].sha;
+              const topDetail = commitDetailCacheRef.current.get(`${repo}:${topSha}`) ?? null;
+              setInspectorMode('commit');
+              setSelectedSha(topSha);
+              setCommitDetail(topDetail);
+              nextMode = 'commit';
+              nextSha = topSha;
+              nextDetail = topDetail;
+            }
+          }
+
           const cached = repoCacheRef.current.get(repo);
           if (cached) {
             repoCacheRef.current.set(repo, {
               ...cached,
               status: st,
               secretFindings: stagedChanged ? secrets : cached.secretFindings,
+              inspectorMode: nextMode,
+              selectedSha: nextSha,
+              commitDetail: nextDetail,
             });
           }
           if (diffTargetRef.current && !diffTargetRef.current.commit) {
@@ -1161,7 +1300,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.23'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.24'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -1444,6 +1583,7 @@ export function App() {
     async (sha: string) => {
       const repoAtCall = activeRepoRef.current;
       if (!repoAtCall) return;
+      userPinnedCommitRef.current = getWipCount(statusRef.current) > 0;
       const cSeq = ++commitReqSeqRef.current;
       setDiffTarget(null);
       setInspectorMode('commit');
@@ -1536,6 +1676,7 @@ export function App() {
       const seq = ++switchSeqRef.current;
       graphReqSeqRef.current += 1;
       commitReqSeqRef.current += 1;
+      userPinnedCommitRef.current = false;
 
       // Close transient overlays immediately
       setDiffTarget(null);
@@ -1552,13 +1693,14 @@ export function App() {
       setActiveRepo(path);
       if (cached) {
         // Instant 0ms restore from per-repo cache while refreshing in background
+        const cachedHasWip = getWipCount(cached.status) > 0;
         setGraph(cached.graph);
         setStatus(cached.status);
         setRefs(cached.refs);
         setSecretFindings(cached.secretFindings);
-        setInspectorMode(cached.inspectorMode);
-        setSelectedSha(cached.selectedSha);
-        setCommitDetail(cached.commitDetail);
+        setInspectorMode(cachedHasWip ? 'wip' : cached.inspectorMode);
+        setSelectedSha(cachedHasWip ? null : cached.selectedSha);
+        setCommitDetail(cachedHasWip ? null : cached.commitDetail);
       } else {
         // Never leak previous repo's commit detail while loading an uncached repo
         setSelectedSha(null);
@@ -1801,7 +1943,10 @@ export function App() {
     [runGitAction],
   );
   const handleClearBranchFilter = useCallback(() => setBranchFilter(null), []);
-  const handleSelectWip = useCallback(() => setInspectorMode('wip'), []);
+  const handleSelectWip = useCallback(() => {
+    userPinnedCommitRef.current = false;
+    setInspectorMode('wip');
+  }, []);
   const handleLoadMoreGraph = useCallback(() => {
     const repo = activeRepoRef.current;
     const next = latestStateRef.current.graphLimit + 300;
@@ -1961,7 +2106,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.23');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.24');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -2357,6 +2502,7 @@ export function App() {
                   <CommitGraph
                     graph={graph}
                     status={status}
+                    remotes={refs?.remotes}
                     selectedSha={selectedSha}
                     inspectorMode={inspectorMode}
                     search={search}
@@ -2775,43 +2921,80 @@ export function App() {
       {toasts.length > 0 && (
         <div
           data-testid="toast-stack"
-          className="fixed bottom-9 left-3 z-50 flex flex-col gap-2 w-[310px] max-w-[calc(100vw-24px)] pointer-events-none"
+          className="fixed bottom-10 left-4 z-50 flex flex-col gap-2.5 w-[400px] max-w-[calc(100vw-32px)] pointer-events-none"
         >
-          {toasts.map((item) => (
-            <div
-              key={item.id}
-              data-testid={`toast-${item.kind}`}
-              className="pointer-events-auto flex items-stretch rounded-lg bg-card border border-strong text-primary shadow-elevated overflow-hidden animate-toast-slide-in"
-            >
+          {toasts.map((item) => {
+            const isError = item.kind === 'error';
+            const isSuccess = item.kind === 'success';
+            return (
               <div
-                className={`w-10 flex items-center justify-center shrink-0 ${
-                  item.kind === 'error'
-                    ? 'bg-rose-500 text-white'
-                    : item.kind === 'success'
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'bg-sky-500 text-slate-950'
+                key={item.id}
+                data-testid={`toast-${item.kind}`}
+                onMouseEnter={() => pauseToast(item.id)}
+                onMouseLeave={() => resumeToast(item.id)}
+                className={`pointer-events-auto group relative flex items-stretch rounded-xl backdrop-blur-md border text-primary overflow-hidden transition-transform duration-200 hover:translate-x-1 ${
+                  item.exiting ? 'animate-toast-slide-out' : 'animate-toast-pop-in'
+                } ${
+                  isError
+                    ? 'bg-gradient-to-r from-rose-500/18 via-card to-card border-rose-400/50 shadow-[0_14px_34px_-6px_rgba(244,63,94,0.34)]'
+                    : isSuccess
+                      ? 'bg-gradient-to-r from-emerald-500/15 via-card to-card border-emerald-400/45 shadow-[0_14px_34px_-6px_rgba(16,185,129,0.28)]'
+                      : 'bg-gradient-to-r from-sky-500/15 via-card to-card border-sky-400/45 shadow-[0_14px_34px_-6px_rgba(56,189,248,0.28)]'
                 }`}
               >
-                {item.kind === 'error' ? (
-                  <AlertCircle className="w-4 h-4" />
-                ) : item.kind === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4" />
-                ) : (
-                  <Info className="w-4 h-4" />
-                )}
+                <div
+                  className={`w-1.5 shrink-0 ${
+                    isError ? 'bg-rose-400' : isSuccess ? 'bg-emerald-400' : 'bg-sky-400'
+                  }`}
+                />
+                <div className="flex-1 px-3.5 py-3 flex items-start gap-3 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 border ${
+                      isError
+                        ? 'bg-rose-500/20 border-rose-400/40 text-rose-300'
+                        : isSuccess
+                          ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                          : 'bg-sky-500/20 border-sky-400/40 text-sky-300'
+                    }`}
+                  >
+                    {isError ? (
+                      <AlertCircle className="w-5 h-5" />
+                    ) : isSuccess ? (
+                      <CheckCircle2 className="w-5 h-5" />
+                    ) : (
+                      <Info className="w-5 h-5" />
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-0.5">
+                    <div
+                      className={`text-[11px] font-bold uppercase tracking-wider ${
+                        isError ? 'text-rose-300' : isSuccess ? 'text-emerald-300' : 'text-sky-300'
+                      }`}
+                    >
+                      {isError ? 'Error' : isSuccess ? 'Success' : 'Notice'}
+                    </div>
+                    <div className="text-[13.5px] font-medium leading-snug text-primary break-words line-clamp-3">
+                      {item.message}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Dismiss notification"
+                    onClick={() => dismissToast(item.id)}
+                    className="p-1 rounded-lg text-muted hover:text-primary hover:bg-hover shrink-0 cursor-pointer transition"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div
+                  style={{ animationDuration: `${item.durationMs}ms` }}
+                  className={`absolute left-1.5 right-0 bottom-0 h-[3px] animate-toast-progress ${
+                    isError ? 'bg-rose-400/80' : isSuccess ? 'bg-emerald-400/80' : 'bg-sky-400/80'
+                  }`}
+                />
               </div>
-              <div className="flex-1 px-3 py-2.5 text-xs font-medium leading-snug flex items-center justify-between gap-2 min-w-0">
-                <span className="truncate">{item.message}</span>
-                <button
-                  type="button"
-                  onClick={() => dismissToast(item.id)}
-                  className="p-0.5 rounded text-muted hover:text-primary hover:bg-hover shrink-0 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

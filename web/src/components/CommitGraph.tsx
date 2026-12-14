@@ -1,11 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  Cloud,
   Copy,
   Crosshair,
   GitBranch,
   GitCommitHorizontal,
   GitCompare,
   GitMerge,
+  Laptop,
   RotateCcw,
   Search,
   Settings2,
@@ -23,6 +26,7 @@ import type {
   GraphPrefs,
   GraphResponse,
   RefBadge,
+  RemoteInfo,
   StatusResponse,
 } from '../types/api';
 import { formatRelativeTime, railColor } from '../utils/format';
@@ -52,6 +56,7 @@ const DENSITY_HEIGHT: Record<GraphPrefs['density'], number> = {
 interface CommitGraphProps {
   graph: GraphResponse | null;
   status: StatusResponse | null;
+  remotes?: RemoteInfo[];
   selectedSha: string | null;
   inspectorMode: 'wip' | 'commit';
   search: string;
@@ -100,6 +105,7 @@ interface PrecomputedNode {
 export const CommitGraph = memo(function CommitGraph({
   graph,
   status,
+  remotes,
   selectedSha,
   inspectorMode,
   search,
@@ -871,6 +877,7 @@ export const CommitGraph = memo(function CommitGraph({
               <CommitRow
                 key={node.sha}
                 node={node}
+                remotes={remotes}
                 isSelected={inspectorMode === 'commit' && selectedSha === node.sha}
                 rowHeight={rowHeight}
                 useDedicatedRefCol={useDedicatedRefCol}
@@ -1308,6 +1315,7 @@ const AvatarNodeOverlay = memo(function AvatarNodeOverlay({
 
 const CommitRow = memo(function CommitRow({
   node,
+  remotes,
   isSelected,
   rowHeight,
   useDedicatedRefCol,
@@ -1325,6 +1333,7 @@ const CommitRow = memo(function CommitRow({
   onContextMenu,
 }: {
   node: CommitNode;
+  remotes?: RemoteInfo[];
   isSelected: boolean;
   rowHeight: number;
   useDedicatedRefCol: boolean;
@@ -1342,6 +1351,7 @@ const CommitRow = memo(function CommitRow({
   onContextMenu: (e: React.MouseEvent, node: CommitNode) => void;
 }) {
   const color = railColor(node.color_index);
+  const groupedRefs = useMemo(() => groupCommitRefs(node.refs), [node.refs]);
 
   return (
     <div
@@ -1365,16 +1375,17 @@ const CommitRow = memo(function CommitRow({
           style={{ width: REF_COL_WIDTH }}
           className="shrink-0 pr-2 flex items-center justify-end gap-1 overflow-hidden"
         >
-          {node.refs.slice(0, 2).map((refBadge, idx) => (
+          {groupedRefs.slice(0, 2).map((refBadge, idx) => (
             <InlineRefBadge
-              key={`${refBadge.name}-${idx}`}
+              key={`${refBadge.kind}-${refBadge.name}-${idx}`}
               badge={refBadge}
               railColor={color}
+              remotes={remotes}
             />
           ))}
-          {node.refs.length > 2 && (
+          {groupedRefs.length > 2 && (
             <span className="text-[0.7rem] font-mono text-muted">
-              +{node.refs.length - 2}
+              +{groupedRefs.length - 2}
             </span>
           )}
         </div>
@@ -1388,18 +1399,19 @@ const CommitRow = memo(function CommitRow({
           {node.summary}
         </span>
 
-        {showRefs && !useDedicatedRefCol && node.refs.length > 0 && (
+        {showRefs && !useDedicatedRefCol && groupedRefs.length > 0 && (
           <div className="flex items-center gap-1 shrink-0">
-            {node.refs.slice(0, 3).map((refBadge, idx) => (
+            {groupedRefs.slice(0, 3).map((refBadge, idx) => (
               <InlineRefBadge
-                key={`${refBadge.name}-${idx}`}
+                key={`${refBadge.kind}-${refBadge.name}-${idx}`}
                 badge={refBadge}
                 railColor={color}
+                remotes={remotes}
               />
             ))}
-            {node.refs.length > 3 && (
+            {groupedRefs.length > 3 && (
               <span className="text-[0.7rem] font-mono text-muted">
-                +{node.refs.length - 3}
+                +{groupedRefs.length - 3}
               </span>
             )}
           </div>
@@ -1539,56 +1551,217 @@ function formatAbsoluteShort(isoDate: string): string {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: '2-digit' });
 }
 
-function InlineRefBadge({ badge, railColor: color }: { badge: RefBadge; railColor: string }) {
-  if (badge.kind === 'tag') {
+type GroupedRefBadge =
+  | {
+      kind: 'branch';
+      name: string;
+      is_head: boolean;
+      hasLocal: boolean;
+      remotes: string[];
+      tooltip: string;
+    }
+  | {
+      kind: 'tag' | 'stash';
+      name: string;
+      tooltip: string;
+    };
+
+function parseRemoteRef(ref: RefBadge): { remoteName: string; branchName: string } {
+  const slashIdx = ref.name.indexOf('/');
+  const remoteName = ref.remote || (slashIdx > 0 ? ref.name.slice(0, slashIdx) : 'origin');
+  const branchName = slashIdx > 0 ? ref.name.slice(slashIdx + 1) : ref.name;
+  return { remoteName, branchName };
+}
+
+function groupCommitRefs(refs: RefBadge[]): GroupedRefBadge[] {
+  const localRefs = refs.filter((r) => r.kind === 'local');
+  const remoteRefs = refs.filter((r) => r.kind === 'remote');
+  const otherRefs = refs.filter((r) => r.kind !== 'local' && r.kind !== 'remote');
+
+  const consumedRemoteIdx = new Set<number>();
+  const out: GroupedRefBadge[] = [];
+
+  for (const local of localRefs) {
+    const matchedRemotes: string[] = [];
+    const matchedFullNames: string[] = [];
+    remoteRefs.forEach((remote, idx) => {
+      const { remoteName, branchName } = parseRemoteRef(remote);
+      if (branchName === local.name) {
+        consumedRemoteIdx.add(idx);
+        if (!matchedRemotes.includes(remoteName)) {
+          matchedRemotes.push(remoteName);
+        }
+        matchedFullNames.push(remote.name);
+      }
+    });
+
+    out.push({
+      kind: 'branch',
+      name: local.name,
+      is_head: Boolean(local.is_head),
+      hasLocal: true,
+      remotes: matchedRemotes,
+      tooltip:
+        matchedFullNames.length > 0
+          ? `Local: ${local.name} • Remote: ${matchedFullNames.join(', ')}`
+          : `Local branch: ${local.name}`,
+    });
+  }
+
+  remoteRefs.forEach((remote, idx) => {
+    if (consumedRemoteIdx.has(idx)) return;
+    const { remoteName, branchName } = parseRemoteRef(remote);
+    out.push({
+      kind: 'branch',
+      name: remoteName === 'origin' ? branchName : remote.name,
+      is_head: false,
+      hasLocal: false,
+      remotes: [remoteName],
+      tooltip: `Remote branch: ${remote.name}`,
+    });
+  });
+
+  for (const r of otherRefs) {
+    out.push({
+      kind: r.kind === 'stash' ? 'stash' : 'tag',
+      name: r.name,
+      tooltip: r.name,
+    });
+  }
+
+  return out;
+}
+
+function resolveRemoteProvider(
+  remoteName: string,
+  remotes?: RemoteInfo[],
+): 'github' | 'gitlab' | 'bitbucket' | 'generic' {
+  const info = remotes?.find((r) => r.name === remoteName);
+  if (info?.provider) return info.provider;
+  const url = (info?.fetch_url || info?.push_url || '').toLowerCase();
+  if (url.includes('github')) return 'github';
+  if (url.includes('gitlab')) return 'gitlab';
+  if (url.includes('bitbucket')) return 'bitbucket';
+  return 'generic';
+}
+
+function RemoteProviderIcon({
+  remoteName,
+  remotes,
+}: {
+  remoteName: string;
+  remotes?: RemoteInfo[];
+}) {
+  const provider = resolveRemoteProvider(remoteName, remotes);
+  if (provider === 'github') {
     return (
-      <span
-        title={badge.name}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono bg-amber-500/12 text-amber-300 max-w-[110px] truncate"
+      <svg
+        data-testid="ref-icon-remote"
+        aria-hidden="true"
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        className="w-3 h-3 shrink-0 opacity-90"
       >
-        <Tag className="w-2.5 h-2.5 shrink-0" />
-        <span className="truncate">{badge.name}</span>
-      </span>
+        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+      </svg>
     );
   }
-  if (badge.kind === 'remote') {
+  if (provider === 'gitlab') {
     return (
-      <span
-        title={badge.name}
-        className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono bg-sky-500/12 text-cyan-300 max-w-[130px] truncate"
+      <svg
+        data-testid="ref-icon-remote"
+        aria-hidden="true"
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        className="w-3 h-3 shrink-0 opacity-90"
       >
-        {badge.name}
-      </span>
+        <path d="m15.734 6.1-.022-.058L13.534.358a.568.568 0 0 0-.563-.356.583.583 0 0 0-.328.122.582.582 0 0 0-.193.294l-1.47 4.499H5.025l-1.47-4.5A.572.572 0 0 0 2.47.358L.289 6.04l-.022.057A4.044 4.044 0 0 0 1.61 10.77l.007.006.02.014 3.318 2.485 1.64 1.242 1 .755a.673.673 0 0 0 .814 0l1-.755 1.64-1.242 3.338-2.5.009-.007a4.046 4.046 0 0 0 1.339-4.67Z" />
+      </svg>
     );
   }
-  if (badge.kind === 'stash') {
+  if (provider === 'bitbucket') {
+    return (
+      <svg
+        data-testid="ref-icon-remote"
+        aria-hidden="true"
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        className="w-3 h-3 shrink-0 opacity-90"
+      >
+        <path d="M.778 1.213a.768.768 0 0 0-.768.892l2.17 13.095a1.04 1.04 0 0 0 1.024.868h10.227a.768.768 0 0 0 .768-.646L15.99 2.105a.768.768 0 0 0-.768-.892H.778Zm9.007 9.914H6.224l-.962-5.04h5.485l-.962 5.04Z" />
+      </svg>
+    );
+  }
+  return <Cloud data-testid="ref-icon-remote" className="w-3 h-3 shrink-0 opacity-90" />;
+}
+
+function InlineRefBadge({
+  badge,
+  railColor: color,
+  remotes,
+}: {
+  badge: GroupedRefBadge;
+  railColor: string;
+  remotes?: RemoteInfo[];
+}) {
+  if (badge.kind !== 'branch') {
+    if (badge.kind === 'tag') {
+      return (
+        <span
+          title={badge.tooltip}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono bg-amber-500/12 text-amber-300 max-w-[110px] truncate"
+        >
+          <Tag className="w-2.5 h-2.5 shrink-0" />
+          <span className="truncate">{badge.name}</span>
+        </span>
+      );
+    }
     return (
       <span
-        title={badge.name}
+        title={badge.tooltip}
         className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono bg-violet-500/12 text-violet-300 max-w-[110px] truncate"
       >
         {badge.name}
       </span>
     );
   }
+
+  const hasRemote = badge.remotes.length > 0;
+  const testId =
+    badge.hasLocal && hasRemote
+      ? 'ref-badge-synced'
+      : badge.hasLocal
+        ? 'ref-badge-local'
+        : 'ref-badge-remote';
+
   return (
     <span
-      title={badge.name}
+      data-testid={testId}
+      title={badge.tooltip}
       style={
-        badge.is_head
+        badge.is_head || !badge.hasLocal
           ? undefined
           : ({
               '--rail-color': color,
               backgroundColor: `${color}1a`,
+              borderColor: `${color}45`,
               color,
             } as React.CSSProperties)
       }
-      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono max-w-[135px] truncate ${
-        badge.is_head ? 'bg-emerald-500/15 text-emerald-300' : 'ref-pill-local'
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.74rem] font-medium font-mono max-w-[165px] border ${
+        badge.is_head
+          ? 'bg-emerald-500/18 border-emerald-400/40 text-emerald-200'
+          : badge.hasLocal
+            ? 'ref-pill-local'
+            : 'bg-sky-500/14 border-sky-400/35 text-cyan-300'
       }`}
     >
-      {badge.is_head && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
+      {badge.is_head && <Check className="w-3 h-3 shrink-0" />}
       <span className="truncate">{badge.name}</span>
+      {badge.hasLocal && (
+        <Laptop data-testid="ref-icon-local" className="w-3 h-3 shrink-0 opacity-90" />
+      )}
+      {hasRemote && <RemoteProviderIcon remoteName={badge.remotes[0]} remotes={remotes} />}
     </span>
   );
 }
