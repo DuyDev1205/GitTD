@@ -204,11 +204,13 @@ export function App() {
   const zoomPopoverRef = useRef<HTMLDivElement | null>(null);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [terminalTabs, setTerminalTabs] = useState<IntegratedTerminalTab[]>([]);
-  const [activeTerminalTabByRepo, setActiveTerminalTabByRepo] = useState<Record<string, string>>({});
+  const [activeTerminalTabId, setActiveTerminalTabId] = useState<string | null>(null);
   const terminalOpenRef = useRef(terminalOpen);
   terminalOpenRef.current = terminalOpen;
   const terminalTabsRef = useRef(terminalTabs);
   terminalTabsRef.current = terminalTabs;
+  const activeTerminalTabIdRef = useRef<string | null>(activeTerminalTabId);
+  activeTerminalTabIdRef.current = activeTerminalTabId;
 
   // Resizable Pane Widths & Visibility
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -520,8 +522,7 @@ export function App() {
       const repo = activeRepoRef.current;
       if (!repo) return;
       const markedAutoStart =
-        !terminalTabsRef.current.some((t) => t.repoPath === repo) &&
-        autoStartingTermRepoRef.current === null;
+        terminalTabsRef.current.length === 0 && autoStartingTermRepoRef.current === null;
       if (markedAutoStart) {
         autoStartingTermRepoRef.current = repo;
       }
@@ -539,7 +540,7 @@ export function App() {
           ticket: sess.ticket,
         };
         setTerminalTabs((prev) => [...prev, tab]);
-        setActiveTerminalTabByRepo((prev) => ({ ...prev, [repo]: sess.session_id }));
+        setActiveTerminalTabId(sess.session_id);
       } catch (e) {
         notify('error', e instanceof Error ? e.message : 'Failed to start integrated terminal');
       } finally {
@@ -574,10 +575,9 @@ export function App() {
           copy[idx] = nextTab;
           return copy;
         });
-        setActiveTerminalTabByRepo((prev) => ({
-          ...prev,
-          [existing.repoPath]: sess.session_id,
-        }));
+        setActiveTerminalTabId((curr) =>
+          !curr || curr === oldSessionId ? sess.session_id : curr,
+        );
         void api.closeTerminalSession(oldSessionId).catch(() => {});
       } catch (e) {
         notify('error', e instanceof Error ? e.message : 'Failed to restart terminal session');
@@ -598,7 +598,7 @@ export function App() {
 
   useEffect(() => {
     if (!terminalOpen || !activeRepo) return;
-    if (terminalTabs.some((t) => t.repoPath === activeRepo)) return;
+    if (terminalTabs.length > 0) return;
     if (autoStartingTermRepoRef.current === activeRepo) return;
     autoStartingTermRepoRef.current = activeRepo;
     void handleCreateTerminalTab().finally(() => {
@@ -606,68 +606,47 @@ export function App() {
         autoStartingTermRepoRef.current = null;
       }
     });
-  }, [activeRepo, handleCreateTerminalTab, terminalOpen, terminalTabs]);
+  }, [activeRepo, handleCreateTerminalTab, terminalOpen, terminalTabs.length]);
 
   const handleCloseTerminalTab = useCallback(async (sessionId: string) => {
-    const closing = terminalTabsRef.current.find((t) => t.sessionId === sessionId);
+    const closingIdx = terminalTabsRef.current.findIndex((t) => t.sessionId === sessionId);
     const remaining = terminalTabsRef.current.filter((t) => t.sessionId !== sessionId);
     setTerminalTabs(remaining);
-    if (closing) {
-      const nextForRepo = remaining.find((t) => t.repoPath === closing.repoPath);
-      setActiveTerminalTabByRepo((prev) => {
-        const copy = { ...prev };
-        if (nextForRepo) copy[closing.repoPath] = nextForRepo.sessionId;
-        else delete copy[closing.repoPath];
-        return copy;
-      });
-      if (!nextForRepo && closing.repoPath === activeRepoRef.current) {
-        setTerminalOpen(false);
-      }
+    if (remaining.length === 0) {
+      setActiveTerminalTabId(null);
+      setTerminalOpen(false);
+    } else if (activeTerminalTabIdRef.current === sessionId) {
+      const nextIdx = Math.min(Math.max(closingIdx, 0), remaining.length - 1);
+      setActiveTerminalTabId(remaining[nextIdx].sessionId);
     }
     await api.closeTerminalSession(sessionId).catch(() => {});
   }, []);
 
-  const handleCloseAllTerminalsForRepo = useCallback(async (targetRepo?: string) => {
-    const repo = targetRepo ?? activeRepoRef.current;
-    if (!repo) return;
-    const toClose = terminalTabsRef.current.filter((t) => t.repoPath === repo);
-    setTerminalTabs((prev) => prev.filter((t) => t.repoPath !== repo));
-    setActiveTerminalTabByRepo((prev) => {
-      const copy = { ...prev };
-      delete copy[repo];
-      return copy;
-    });
-    if (repo === activeRepoRef.current) {
-      setTerminalOpen(false);
-    }
+  const handleCloseAllTerminals = useCallback(async () => {
+    const toClose = terminalTabsRef.current;
+    setTerminalTabs([]);
+    setActiveTerminalTabId(null);
+    setTerminalOpen(false);
     await Promise.all(toClose.map((t) => api.closeTerminalSession(t.sessionId).catch(() => {})));
   }, []);
 
-  const handleReorderTerminalTabs = useCallback(
-    (repoPath: string, orderedSessionIds: string[]) => {
-      setTerminalTabs((prev) => {
-        const repoMap = new Map(
-          prev.filter((t) => t.repoPath === repoPath).map((t) => [t.sessionId, t]),
-        );
-        const reorderedRepoTabs: IntegratedTerminalTab[] = [];
-        for (const id of orderedSessionIds) {
-          const hit = repoMap.get(id);
-          if (hit) {
-            reorderedRepoTabs.push(hit);
-            repoMap.delete(id);
-          }
+  const handleReorderTerminalTabs = useCallback((orderedSessionIds: string[]) => {
+    setTerminalTabs((prev) => {
+      const map = new Map(prev.map((t) => [t.sessionId, t]));
+      const reordered: IntegratedTerminalTab[] = [];
+      for (const id of orderedSessionIds) {
+        const hit = map.get(id);
+        if (hit) {
+          reordered.push(hit);
+          map.delete(id);
         }
-        for (const leftover of repoMap.values()) {
-          reorderedRepoTabs.push(leftover);
-        }
-        let cursor = 0;
-        return prev.map((tab) =>
-          tab.repoPath === repoPath ? reorderedRepoTabs[cursor++] : tab,
-        );
-      });
-    },
-    [],
-  );
+      }
+      for (const leftover of map.values()) {
+        reordered.push(leftover);
+      }
+      return reordered;
+    });
+  }, []);
 
   // Drag resize handlers
   useEffect(() => {
@@ -1300,7 +1279,7 @@ export function App() {
         setUpdateInfo({
           current_version:
             nativeHandle.currentVersion ??
-            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.24'),
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.25'),
           latest_version: nativeHandle.version,
           update_available: true,
           release_name: `v${nativeHandle.version}`,
@@ -1621,7 +1600,6 @@ export function App() {
     async (path: string) => {
       repoCacheRef.current.delete(path);
       evictRepoDerivedCaches(path, { includeCommits: true });
-      void handleCloseAllTerminalsForRepo(path);
       try {
         const r = await api.closeRepo(path);
         setRepos(r.recent);
@@ -1667,7 +1645,7 @@ export function App() {
         notify('error', e instanceof Error ? e.message : 'Failed to close tab');
       }
     },
-    [clearRepoViewState, evictRepoDerivedCaches, handleCloseAllTerminalsForRepo, notify, refreshRepoData],
+    [clearRepoViewState, evictRepoDerivedCaches, notify, refreshRepoData],
   );
 
   const handleSelectRepo = useCallback(
@@ -2106,7 +2084,7 @@ export function App() {
   const appVersion =
     updateInfo?.current_version ??
     health?.version ??
-    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.24');
+    (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.5.25');
 
   const commandList: CommandItem[] = useMemo(
     () => [
@@ -2536,21 +2514,16 @@ export function App() {
               isOpen={terminalOpen && activeRepo !== null}
               repoPath={activeRepo ?? ''}
               tabs={terminalTabs}
-              activeTabId={activeRepo ? (activeTerminalTabByRepo[activeRepo] ?? null) : null}
+              activeTabId={activeTerminalTabId}
               theme={theme}
               osName={health?.os}
-              onSelectTab={(sid) => {
-                if (!activeRepo) return;
-                setActiveTerminalTabByRepo((prev) => ({ ...prev, [activeRepo]: sid }));
-              }}
-              onReorderTabs={(ids) => {
-                if (activeRepo) handleReorderTerminalTabs(activeRepo, ids);
-              }}
+              onSelectTab={setActiveTerminalTabId}
+              onReorderTabs={handleReorderTerminalTabs}
               onCreateTab={handleCreateTerminalTab}
               onRestartTab={handleRestartTerminalTab}
               onCloseTab={handleCloseTerminalTab}
               onMinimize={() => setTerminalOpen(false)}
-              onCloseAllForRepo={() => handleCloseAllTerminalsForRepo(activeRepo ?? undefined)}
+              onCloseAllForRepo={handleCloseAllTerminals}
               onOpenExternal={(sh) => void handleOpenTerminal(sh)}
             />
           </div>
@@ -2921,7 +2894,7 @@ export function App() {
       {toasts.length > 0 && (
         <div
           data-testid="toast-stack"
-          className="fixed bottom-10 left-4 z-50 flex flex-col gap-2.5 w-[400px] max-w-[calc(100vw-32px)] pointer-events-none"
+          className="fixed bottom-10 left-4 z-50 flex flex-col items-start gap-2 max-w-[min(330px,calc(100vw-32px))] pointer-events-none"
         >
           {toasts.map((item) => {
             const isError = item.kind === 'error';
@@ -2932,7 +2905,7 @@ export function App() {
                 data-testid={`toast-${item.kind}`}
                 onMouseEnter={() => pauseToast(item.id)}
                 onMouseLeave={() => resumeToast(item.id)}
-                className={`pointer-events-auto group relative flex items-stretch rounded-xl backdrop-blur-md border text-primary overflow-hidden transition-transform duration-200 hover:translate-x-1 ${
+                className={`pointer-events-auto group relative min-w-[250px] max-w-[330px] w-fit flex items-stretch rounded-xl backdrop-blur-md border text-primary overflow-hidden transition-transform duration-200 hover:translate-x-1 ${
                   item.exiting ? 'animate-toast-slide-out' : 'animate-toast-pop-in'
                 } ${
                   isError
@@ -2943,13 +2916,13 @@ export function App() {
                 }`}
               >
                 <div
-                  className={`w-1.5 shrink-0 ${
+                  className={`w-1 shrink-0 ${
                     isError ? 'bg-rose-400' : isSuccess ? 'bg-emerald-400' : 'bg-sky-400'
                   }`}
                 />
-                <div className="flex-1 px-3.5 py-3 flex items-start gap-3 min-w-0">
+                <div className="flex-1 px-3 py-2.5 flex items-start gap-2.5 min-w-0">
                   <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 border ${
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 border ${
                       isError
                         ? 'bg-rose-500/20 border-rose-400/40 text-rose-300'
                         : isSuccess
@@ -2958,22 +2931,22 @@ export function App() {
                     }`}
                   >
                     {isError ? (
-                      <AlertCircle className="w-5 h-5" />
+                      <AlertCircle className="w-4 h-4" />
                     ) : isSuccess ? (
-                      <CheckCircle2 className="w-5 h-5" />
+                      <CheckCircle2 className="w-4 h-4" />
                     ) : (
-                      <Info className="w-5 h-5" />
+                      <Info className="w-4 h-4" />
                     )}
                   </div>
                   <div className="flex-1 min-w-0 space-y-0.5">
                     <div
-                      className={`text-[11px] font-bold uppercase tracking-wider ${
+                      className={`text-[10.5px] font-bold uppercase tracking-wider ${
                         isError ? 'text-rose-300' : isSuccess ? 'text-emerald-300' : 'text-sky-300'
                       }`}
                     >
                       {isError ? 'Error' : isSuccess ? 'Success' : 'Notice'}
                     </div>
-                    <div className="text-[13.5px] font-medium leading-snug text-primary break-words line-clamp-3">
+                    <div className="text-[13px] font-medium leading-snug text-primary break-words line-clamp-3">
                       {item.message}
                     </div>
                   </div>
@@ -2983,12 +2956,12 @@ export function App() {
                     onClick={() => dismissToast(item.id)}
                     className="p-1 rounded-lg text-muted hover:text-primary hover:bg-hover shrink-0 cursor-pointer transition"
                   >
-                    <X className="w-4 h-4" />
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
                 <div
                   style={{ animationDuration: `${item.durationMs}ms` }}
-                  className={`absolute left-1.5 right-0 bottom-0 h-[3px] animate-toast-progress ${
+                  className={`absolute left-1 right-0 bottom-0 h-[2.5px] animate-toast-progress ${
                     isError ? 'bg-rose-400/80' : isSuccess ? 'bg-emerald-400/80' : 'bg-sky-400/80'
                   }`}
                 />

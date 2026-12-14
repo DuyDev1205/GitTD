@@ -14,6 +14,7 @@ import {
 import { api } from '../api/client';
 import { usePointerReorder } from '../hooks/usePointerReorder';
 import type { TerminalShell, ThemeName } from '../types/api';
+import { basename } from '../utils/format';
 
 export interface IntegratedTerminalTab {
   sessionId: string;
@@ -147,18 +148,14 @@ export function TerminalPanel({
   const shellBtnRef = useRef<HTMLButtonElement | null>(null);
   const shellPortalRef = useRef<HTMLDivElement | null>(null);
 
-  const repoTabs = useMemo(
-    () => tabs.filter((t) => t.repoPath === repoPath),
-    [tabs, repoPath],
-  );
   const stableMountTabs = useMemo(
     () => [...tabs].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
     [tabs],
   );
   const effectiveActiveId =
-    activeTabId && repoTabs.some((t) => t.sessionId === activeTabId)
+    activeTabId && tabs.some((t) => t.sessionId === activeTabId)
       ? activeTabId
-      : repoTabs[0]?.sessionId ?? null;
+      : tabs[0]?.sessionId ?? null;
 
   const {
     draggingIndex: draggingTabIdx,
@@ -168,7 +165,7 @@ export function TerminalPanel({
     handlePointerDown: handleTerminalTabPointerDown,
     consumeSuppressedClick: consumeTerminalSuppressedClick,
   } = usePointerReorder({
-    items: repoTabs,
+    items: tabs,
     getKey: (t) => t.sessionId,
     axis: 'x',
     disabled: !onReorderTabs,
@@ -278,8 +275,9 @@ export function TerminalPanel({
       {/* Tab Bar */}
       <div className="h-9 bg-panel border-t border-b border-subtle flex items-center justify-between px-2 gap-2 shrink-0 select-none">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
-          {repoTabs.map((tab, idx) => {
+          {tabs.map((tab, idx) => {
             const active = tab.sessionId === effectiveActiveId;
+            const repoName = basename(tab.repoPath) || tab.repoPath;
             const isBeingDragged = isDraggingTab && draggingTabIdx === idx;
             const isNoOpDrop =
               tabDropIdx === null ||
@@ -290,14 +288,14 @@ export function TerminalPanel({
             const showRightDrop =
               isDraggingTab &&
               !isNoOpDrop &&
-              idx === repoTabs.length - 1 &&
-              tabDropIdx === repoTabs.length;
+              idx === tabs.length - 1 &&
+              tabDropIdx === tabs.length;
             return (
               <div
                 key={tab.sessionId}
                 ref={registerTerminalTab(idx)}
                 data-testid="terminal-tab"
-                title="Drag to reorder"
+                title={`${tab.title || tab.shell} (${tab.repoPath}) • Drag to reorder`}
                 onPointerDown={(e) => handleTerminalTabPointerDown(idx, e)}
                 onClick={() => {
                   if (consumeTerminalSuppressedClick()) return;
@@ -326,7 +324,12 @@ export function TerminalPanel({
                   />
                 )}
                 <TerminalIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="font-mono truncate max-w-[150px]">{tab.title || tab.shell}</span>
+                <span className="font-mono truncate max-w-[120px]">{tab.title || tab.shell}</span>
+                {repoName && (
+                  <span className="text-[10.5px] text-muted truncate max-w-[90px]">
+                    · {repoName}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -447,7 +450,7 @@ export function TerminalPanel({
             type="button"
             data-testid="terminal-close-btn"
             onClick={() => void onCloseAllForRepo()}
-            title="Close Terminal Panel & Kill Repo Sessions"
+            title="Close Terminal Panel & Kill Sessions"
             className="h-7 w-7 rounded-md hover:bg-hover text-secondary hover:text-primary flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -457,7 +460,7 @@ export function TerminalPanel({
 
       {/* Live xterm.js Sessions (inactive tabs stay mounted to preserve scrollback) */}
       <div className="flex-1 min-h-0 relative bg-canvas">
-        {repoTabs.length === 0 ? (
+        {tabs.length === 0 ? (
           <div className="h-full flex items-center justify-center text-xs text-muted gap-2">
             <span>Starting terminal in {repoPath}...</span>
           </div>
@@ -466,7 +469,7 @@ export function TerminalPanel({
           <TerminalSessionView
             key={tab.sessionId}
             tab={tab}
-            visible={isOpen && tab.repoPath === repoPath && tab.sessionId === effectiveActiveId}
+            visible={isOpen && tab.sessionId === effectiveActiveId}
             theme={theme}
             onRestartTab={onRestartTab}
           />
